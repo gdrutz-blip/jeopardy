@@ -1,0 +1,1163 @@
+/* Class Review Game: a Jeopardy-style board for whole-class review.
+ * Everything runs in the browser. Games and question sets are kept in
+ * localStorage on this computer; nothing is sent anywhere.
+ */
+(function () {
+  "use strict";
+
+  // ---------- Constants ----------
+  var KEYS = {
+    sets: "crg.sets",
+    game: "crg.game",
+    prefs: "crg.prefs",
+  };
+  var MAX_TEAMS = 12;
+  var MAX_CATEGORIES = 6;
+  var MAX_ROWS = 6;
+  var WARN_MINUTES = 8;
+  var FINAL_MIN_WAGER_CAP = 500;
+  var TEMPLATE_CSV =
+    "Category,Value,Question,Answer,Image\n" +
+    "Category A,100,An easy question,Its answer,\n" +
+    "Category A,200,A slightly harder question,Its answer,\n" +
+    "Category B,100,Another easy question,Its answer,\n" +
+    "Category A,SPARE,A spare question (not used in the game),Its answer,\n" +
+    "Final topic,FINAL,The Final question,Its answer,\n";
+
+  // ---------- Storage helpers ----------
+  function load(key, fallback) {
+    try {
+      var raw = localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : fallback;
+    } catch (e) {
+      return fallback;
+    }
+  }
+  function save(key, value) {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+    } catch (e) {
+      /* storage blocked or full: the game still works, it just won't resume */
+    }
+  }
+  function remove(key) {
+    try { localStorage.removeItem(key); } catch (e) { /* ignore */ }
+  }
+
+  // ---------- Small utilities ----------
+  function esc(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+  function fmt(n) {
+    var sign = n < 0 ? "-" : "";
+    return sign + Math.abs(n).toLocaleString("en-CA");
+  }
+  function uid() {
+    return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  }
+  function $(sel) { return document.querySelector(sel); }
+
+  // ---------- CSV / TSV parsing ----------
+  function parseDelimited(text) {
+    text = String(text || "").replace(/^﻿/, "").replace(/\r\n?/g, "\n");
+    var firstLine = text.split("\n")[0] || "";
+    var delim = firstLine.indexOf("\t") >= 0 ? "\t" : ",";
+    var rows = [];
+    var row = [];
+    var field = "";
+    var inQuotes = false;
+    for (var i = 0; i < text.length; i++) {
+      var c = text[i];
+      if (inQuotes) {
+        if (c === '"') {
+          if (text[i + 1] === '"') { field += '"'; i++; }
+          else inQuotes = false;
+        } else field += c;
+      } else if (c === '"' && field === "") {
+        inQuotes = true;
+      } else if (c === delim) {
+        row.push(field); field = "";
+      } else if (c === "\n") {
+        row.push(field); rows.push(row); row = []; field = "";
+      } else field += c;
+    }
+    if (field !== "" || row.length) { row.push(field); rows.push(row); }
+    return rows
+      .map(function (r) { return r.map(function (f) { return f.trim(); }); })
+      .filter(function (r) { return r.some(function (f) { return f !== ""; }); });
+  }
+
+  // Turns spreadsheet rows into a board. Columns: Category, Value, Question, Answer, Image.
+  function buildSet(text) {
+    var rows = parseDelimited(text);
+    var result = { categories: [], final: null, errors: [], warnings: [], spares: 0, count: 0 };
+    if (!rows.length) {
+      result.errors.push("Nothing to import yet. Paste rows from your spreadsheet.");
+      return result;
+    }
+    var col = { category: 0, value: 1, question: 2, answer: 3, image: 4 };
+    var head = rows[0].map(function (h) { return h.toLowerCase(); });
+    var hasHeader = head.some(function (h) { return /categor/.test(h); }) &&
+      head.some(function (h) { return /question|clue/.test(h); });
+    if (hasHeader) {
+      var find = function (re, dflt) {
+        for (var i = 0; i < head.length; i++) if (re.test(head[i])) return i;
+        return dflt;
+      };
+      col = {
+        category: find(/categor/, 0),
+        value: find(/value|points|pts|score/, -1),
+        question: find(/question|clue/, 2),
+        answer: find(/answer|response/, 3),
+        image: find(/image|picture|img|photo/, -1),
+      };
+      rows = rows.slice(1);
+    }
+    var byName = {};
+    rows.forEach(function (r, idx) {
+      var cell = function (i) { return i >= 0 && i < r.length ? r[i] : ""; };
+      var cat = cell(col.category);
+      var rawVal = cell(col.value);
+      var q = cell(col.question);
+      var a = cell(col.answer);
+      var img = cell(col.image);
+      var line = idx + (hasHeader ? 2 : 1);
+      if (!q && !a) return;
+      if (/^spare/i.test(rawVal)) { result.spares++; return; }
+      if (!q) { result.errors.push("Row " + line + " has an answer but no question."); return; }
+      if (!a) result.warnings.push("Row " + line + " has no answer.");
+      if (/^final/i.test(rawVal)) {
+        if (result.final) result.warnings.push("More than one FINAL row. Using the first one.");
+        else result.final = { category: cat || "Final", q: q, a: a, img: img };
+        return;
+      }
+      if (!cat) { result.errors.push("Row " + line + " has no category."); return; }
+      var key = cat.toLowerCase();
+      if (!byName[key]) {
+        byName[key] = { name: cat, questions: [] };
+        result.categories.push(byName[key]);
+      }
+      var num = parseInt(String(rawVal).replace(/[^0-9-]/g, ""), 10);
+      byName[key].questions.push({ value: isNaN(num) ? null : num, q: q, a: a, img: img });
+    });
+    if (result.categories.length > MAX_CATEGORIES) {
+      result.warnings.push("Only the first " + MAX_CATEGORIES + " categories fit on the board. Extra categories were left out.");
+      result.categories = result.categories.slice(0, MAX_CATEGORIES);
+    }
+    result.categories.forEach(function (c) {
+      c.questions.forEach(function (q, i) { if (q.value == null) q.value = (i + 1) * 100; });
+      c.questions.sort(function (x, y) { return x.value - y.value; });
+      if (c.questions.length > MAX_ROWS) {
+        result.warnings.push('"' + c.name + '" has ' + c.questions.length + " questions. Only the first " + MAX_ROWS + " are used. Mark extras as SPARE.");
+        c.questions = c.questions.slice(0, MAX_ROWS);
+      }
+      result.count += c.questions.length;
+    });
+    var sizes = result.categories.map(function (c) { return c.questions.length; });
+    if (sizes.length && Math.min.apply(null, sizes) !== Math.max.apply(null, sizes)) {
+      result.warnings.push("Categories have different numbers of questions, so some board spaces will be blank.");
+    }
+    if (!result.categories.length) result.errors.push("No board questions found. Check the columns: Category, Value, Question, Answer.");
+    if (!result.final) result.warnings.push("No Final question (a row with FINAL in the Value column). The game will end after the board.");
+    return result;
+  }
+
+  function toCsv(rows) {
+    return rows.map(function (r) {
+      return r.map(function (f) {
+        f = String(f == null ? "" : f);
+        return /[",\n]/.test(f) ? '"' + f.replace(/"/g, '""') + '"' : f;
+      }).join(",");
+    }).join("\n") + "\n";
+  }
+
+  function download(filename, text) {
+    var blob = new Blob([text], { type: "text/csv;charset=utf-8" });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+  }
+
+  function sheetCsvUrl(link) {
+    var m = String(link).match(/\/spreadsheets\/d\/(?:e\/)?([a-zA-Z0-9_-]+)/);
+    if (!m) return null;
+    if (/\/d\/e\//.test(link)) {
+      // "Publish to web" link
+      var base = link.split("?")[0].replace(/\/pubhtml.*$|\/pub.*$/, "");
+      var gidP = (link.match(/[#&?]gid=(\d+)/) || [])[1];
+      return base + "/pub?output=csv" + (gidP ? "&gid=" + gidP : "");
+    }
+    var gid = (link.match(/[#&?]gid=(\d+)/) || [])[1];
+    return "https://docs.google.com/spreadsheets/d/" + m[1] + "/gviz/tq?tqx=out:csv" + (gid ? "&gid=" + gid : "");
+  }
+
+  function fetchSheet(link) {
+    var url = sheetCsvUrl(link);
+    if (!url) return Promise.reject(new Error("That doesn't look like a Google Sheets link."));
+    return fetch(url).then(function (res) {
+      if (!res.ok) throw new Error("Google returned an error (" + res.status + "). Is the sheet shared as \"Anyone with the link can view\"?");
+      return res.text();
+    }).then(function (text) {
+      if (/^\s*</.test(text)) throw new Error("Couldn't read the sheet. Share it as \"Anyone with the link can view\" and try again.");
+      return text;
+    });
+  }
+
+  // ---------- Question sets ----------
+  function builtinSets() {
+    return (window.BUILTIN_SETS || []).map(function (s) {
+      return { id: "builtin:" + s.id, name: s.name, csv: s.csv, builtin: true };
+    });
+  }
+  function savedSets() { return load(KEYS.sets, []); }
+  function allSets() { return builtinSets().concat(savedSets()); }
+  function findSet(id) {
+    return allSets().filter(function (s) { return s.id === id; })[0] || null;
+  }
+  function storeSet(set) {
+    var sets = savedSets().filter(function (s) { return s.id !== set.id; });
+    sets.unshift(set);
+    save(KEYS.sets, sets);
+  }
+  function deleteSet(id) {
+    save(KEYS.sets, savedSets().filter(function (s) { return s.id !== id; }));
+  }
+
+  // ---------- Preferences ----------
+  var prefs = Object.assign({
+    teamNames: ["Team 1", "Team 2", "Team 3", "Team 4", "Team 5", "Team 6"],
+    timer: 30,
+    finalTimer: 60,
+    endTime: "",
+    sound: true,
+    setId: null,
+  }, load(KEYS.prefs, {}));
+  function savePrefs() { save(KEYS.prefs, prefs); }
+
+  // ---------- Game state ----------
+  var game = load(KEYS.game, null);
+  var ui = {
+    view: game && game.phase !== "end" ? "setup" : "setup",
+    importTab: "paste",
+    importText: "",
+    importName: "",
+    importSheet: "",
+    importMsg: null,
+    preview: null,
+    modal: null,
+    deltas: null,
+    boardsUp: null,
+    warnedTime: false,
+  };
+
+  function saveGame() { if (game) save(KEYS.game, game); }
+
+  function newGame(set, teamNames) {
+    var built = buildSet(set.csv);
+    return {
+      id: uid(),
+      setName: set.name,
+      setId: set.id,
+      started: Date.now(),
+      teams: teamNames.map(function (n) { return { name: n, score: 0 }; }),
+      categories: built.categories.map(function (c) {
+        return {
+          name: c.name,
+          questions: c.questions.map(function (q) {
+            return { value: q.value, q: q.q, a: q.a, img: q.img || "", played: false, results: null };
+          }),
+        };
+      }),
+      final: built.final ? Object.assign({ stage: "category", wagers: [], results: [] }, built.final) : null,
+      picker: 0,
+      history: [],
+      phase: "board", // board | question | final | end
+      current: null,  // {ci, qi, stage: 'ask'|'answer', marks: []}
+      settings: { timer: prefs.timer, finalTimer: prefs.finalTimer, endTime: prefs.endTime, sound: prefs.sound },
+    };
+  }
+
+  function remainingTiles() {
+    var n = 0;
+    game.categories.forEach(function (c) { c.questions.forEach(function (q) { if (!q.played) n++; }); });
+    return n;
+  }
+
+  // ---------- Sound ----------
+  var audioCtx = null;
+  function beep(freq, ms, when) {
+    if (!game || !game.settings.sound) return;
+    try {
+      audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+      var t = audioCtx.currentTime + (when || 0);
+      var o = audioCtx.createOscillator();
+      var g = audioCtx.createGain();
+      o.type = "square";
+      o.frequency.value = freq;
+      g.gain.setValueAtTime(0.08, t);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + ms / 1000);
+      o.connect(g); g.connect(audioCtx.destination);
+      o.start(t); o.stop(t + ms / 1000);
+    } catch (e) { /* no audio available */ }
+  }
+  function timeUpSound() { beep(440, 250, 0); beep(440, 250, 0.3); beep(330, 600, 0.6); }
+
+  // ---------- Timer ----------
+  var timer = { seconds: 0, left: 0, running: false, handle: null };
+  function timerReset(seconds) {
+    timerStop();
+    timer.seconds = seconds;
+    timer.left = seconds;
+  }
+  function timerStart() {
+    if (!timer.seconds) return;
+    if (timer.left <= 0) timer.left = timer.seconds;
+    timer.running = true;
+    clearInterval(timer.handle);
+    timer.handle = setInterval(function () {
+      timer.left--;
+      if (timer.left <= 3 && timer.left > 0) beep(880, 90);
+      if (timer.left <= 0) {
+        timer.left = 0;
+        timerStop();
+        timeUpSound();
+      }
+      paintTimer();
+    }, 1000);
+    paintTimer();
+  }
+  function timerStop() {
+    timer.running = false;
+    clearInterval(timer.handle);
+    timer.handle = null;
+  }
+  function timerHtml() {
+    if (!timer.seconds) return "";
+    var cls = timer.left === 0 ? "timer done" : timer.left <= 5 && timer.running ? "timer low" : "timer";
+    return '<span class="' + cls + '" id="timer">' + (timer.left === 0 ? "Time!" : timer.left) + "</span>" +
+      '<button class="ghost" data-action="timer-toggle">' + (timer.running ? "Pause" : timer.left === timer.seconds ? "Start timer" : timer.left === 0 ? "Restart" : "Resume") + "</button>";
+  }
+  function paintTimer() {
+    var el = $("#timer-slot");
+    if (el) el.innerHTML = timerHtml();
+  }
+
+  // ---------- Class clock ----------
+  function minutesLeft() {
+    var end = game && game.settings.endTime;
+    if (!end) return null;
+    var parts = end.split(":");
+    var now = new Date();
+    var t = new Date(now.getFullYear(), now.getMonth(), now.getDate(), +parts[0], +parts[1]);
+    return Math.ceil((t - now) / 60000);
+  }
+  function clockHtml() {
+    var left = minutesLeft();
+    var now = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    if (left == null) return '<span class="clock" id="clock">' + esc(now) + "</span>";
+    var warn = left <= WARN_MINUTES && game.phase === "board";
+    var label = left > 0 ? left + " min left" : "Class over";
+    return '<span class="clock' + (warn ? " warn" : "") + '" id="clock" title="Class ends at ' + esc(game.settings.endTime) + '">' + label + "</span>";
+  }
+  setInterval(function () {
+    var el = $("#clock");
+    if (el && game) el.outerHTML = clockHtml();
+    if (game && game.phase === "board" && !ui.warnedTime && game.final && game.final.stage === "category") {
+      var left = minutesLeft();
+      if (left != null && left <= WARN_MINUTES && left > 0 && remainingTiles() > 0) {
+        ui.warnedTime = true;
+        toast(left + " minutes left. Time to go to Final?");
+      }
+    }
+  }, 15000);
+
+  function toast(text) {
+    var t = document.createElement("div");
+    t.className = "toast";
+    t.textContent = text;
+    document.body.appendChild(t);
+    setTimeout(function () { t.remove(); }, 6000);
+  }
+
+  // ---------- Rendering ----------
+  var app = document.getElementById("app");
+
+  function render() {
+    var view = ui.view;
+    if (view !== "setup" && !game) view = ui.view = "setup";
+    var html = "";
+    if (view === "setup") html = renderSetup();
+    else if (game.phase === "board") html = renderBoard();
+    else if (game.phase === "question") html = renderQuestion();
+    else if (game.phase === "final") html = renderFinal();
+    else if (game.phase === "end") html = renderEnd();
+    if (ui.modal) html += renderModal();
+    app.className = view === "setup" || game.phase === "end" ? "" : "game-view";
+    app.innerHTML = html;
+    var focusEl = app.querySelector("[data-autofocus]");
+    if (focusEl) focusEl.focus();
+  }
+
+  function topbar(extra) {
+    return '<div class="topbar">' +
+      '<span class="title">' + esc(game.setName) + "</span>" +
+      (extra || "") +
+      '<span class="spacer"></span>' +
+      clockHtml() +
+      '<button class="ghost" data-action="sound" title="Sound on or off">' + (game.settings.sound ? "Sound on" : "Sound off") + "</button>" +
+      '<button class="ghost" data-action="fullscreen" title="Full screen (F)">Full screen</button>' +
+      '<button class="ghost" data-action="menu">Menu</button>' +
+      "</div>";
+  }
+
+  function scoresHtml(withPicker) {
+    return '<div class="scores">' + game.teams.map(function (t, i) {
+      var d = ui.deltas && ui.deltas[i];
+      var deltaHtml = d ? '<div class="delta ' + (d > 0 ? "up" : "down") + '">' + (d > 0 ? "+" : "") + fmt(d) + "</div>" : '<div class="delta"></div>';
+      return '<div class="score' + (withPicker && game.picker === i ? " picking" : "") + '" data-action="set-picker" data-team="' + i + '" title="Click to make this team pick next">' +
+        '<div class="tname">' + esc(t.name) + "</div>" +
+        '<div class="tpts' + (t.score < 0 ? " neg" : "") + '">' + fmt(t.score) + "</div>" +
+        deltaHtml + "</div>";
+    }).join("") + "</div>";
+  }
+
+  // ----- Setup -----
+  function renderSetup() {
+    var sets = allSets();
+    if (!prefs.setId || !findSet(prefs.setId)) prefs.setId = sets.length ? sets[0].id : null;
+    var resume = game && game.phase !== "end";
+    var h = '<div class="setup">';
+    h += "<h1>Class Review Game</h1>";
+    h += '<p class="muted">Teams answer on whiteboards at the same time. Right adds points, wrong takes them away, a blank board is a pass.</p>';
+
+    if (resume) {
+      var left = remainingTiles();
+      h += '<div class="resume-banner row">' +
+        "<div><strong>Game in progress:</strong> " + esc(game.setName) + ", " + game.teams.length + " teams, " + left + " questions left" +
+        (game.phase === "final" ? " (in Final)" : "") + ".</div>" +
+        '<span class="spacer"></span>' +
+        '<button data-action="resume" data-autofocus>Resume game</button>' +
+        "</div>";
+    }
+
+    // Sets
+    h += '<section class="card"><h2>1. Question set</h2><div class="set-list">';
+    if (!sets.length) h += '<p class="muted">No question sets yet. Add one below.</p>';
+    sets.forEach(function (s) {
+      var info = buildSet(s.csv);
+      var sel = s.id === prefs.setId;
+      h += '<div class="set-item' + (sel ? " selected" : "") + '">' +
+        '<input type="radio" name="set" id="set-' + esc(s.id) + '" data-action="pick-set" data-id="' + esc(s.id) + '"' + (sel ? " checked" : "") + ">" +
+        '<label class="name" for="set-' + esc(s.id) + '">' + esc(s.name) + "</label>" +
+        '<span class="muted small">' + info.categories.length + " categories, " + info.count + " questions" + (info.final ? " + Final" : "") + (s.builtin ? " · built in" : "") + "</span>" +
+        (s.sheetUrl ? '<button class="ghost" data-action="refresh-set" data-id="' + esc(s.id) + '">Reload from sheet</button>' : "") +
+        '<button class="ghost" data-action="export-set" data-id="' + esc(s.id) + '">Download CSV</button>' +
+        (s.builtin ? "" : '<button class="ghost" data-action="delete-set" data-id="' + esc(s.id) + '">Delete</button>') +
+        "</div>";
+    });
+    h += "</div></section>";
+
+    // Teams
+    var names = prefs.teamNames;
+    h += '<section class="card"><h2>2. Teams</h2>' +
+      '<p class="muted small">6 to 8 teams works best in a 40-minute class. Up to ' + MAX_TEAMS + ' are allowed.</p>' +
+      '<div class="row" style="margin-bottom:14px"><label for="team-count"><strong>Number of teams</strong></label>' +
+      '<select id="team-count" data-action="team-count">';
+    for (var n = 2; n <= MAX_TEAMS; n++) h += '<option value="' + n + '"' + (n === names.length ? " selected" : "") + ">" + n + "</option>";
+    h += "</select></div><div class=\"teams-grid\">";
+    names.forEach(function (name, i) {
+      h += '<input type="text" maxlength="24" aria-label="Team ' + (i + 1) + ' name" data-action="team-name" data-team="' + i + '" value="' + esc(name) + '">';
+    });
+    h += "</div></section>";
+
+    // Options
+    h += '<section class="card"><h2>3. Options</h2><div class="row">' +
+      '<div class="field"><label for="opt-timer">Question timer</label><select id="opt-timer" data-action="opt" data-opt="timer">' +
+      [0, 15, 20, 30, 45, 60, 90].map(function (s) { return '<option value="' + s + '"' + (s === prefs.timer ? " selected" : "") + ">" + (s ? s + " seconds" : "No timer") + "</option>"; }).join("") +
+      "</select></div>" +
+      '<div class="field"><label for="opt-final">Final timer</label><select id="opt-final" data-action="opt" data-opt="finalTimer">' +
+      [0, 30, 45, 60, 90, 120].map(function (s) { return '<option value="' + s + '"' + (s === prefs.finalTimer ? " selected" : "") + ">" + (s ? s + " seconds" : "No timer") + "</option>"; }).join("") +
+      "</select></div>" +
+      '<div class="field"><label for="opt-end">Class ends at (optional)</label><input type="time" id="opt-end" data-action="opt" data-opt="endTime" value="' + esc(prefs.endTime) + '"></div>' +
+      '<div class="field"><label for="opt-sound">Sound</label><select id="opt-sound" data-action="opt" data-opt="sound"><option value="1"' + (prefs.sound ? " selected" : "") + '>On</option><option value="0"' + (prefs.sound ? "" : " selected") + ">Off</option></select></div>" +
+      '</div><p class="muted small">With an end time, the board shows minutes left and reminds you to go to Final ' + WARN_MINUTES + " minutes before the bell.</p></section>";
+
+    h += '<div class="row" style="margin-top:18px"><button class="primary" data-action="start"' + (prefs.setId ? "" : " disabled") + ' style="font-size:1.3rem">' + (resume ? "Start a new game" : "Start game") + "</button>" +
+      (resume ? '<span class="muted small">Starting a new game replaces the one in progress.</span>' : "") + "</div>";
+
+    // Import
+    h += '<section class="card"><h2>Add a question set</h2>' +
+      '<p class="muted small">Columns: <strong>Category, Value, Question, Answer</strong>, and an optional <strong>Image</strong> link. Put <strong>FINAL</strong> in the Value column for the Final question and <strong>SPARE</strong> for spares you might swap in later. ' +
+      '<a href="#" data-action="template">Download a template</a>.</p>' +
+      '<div class="tabs" role="tablist">' +
+      ["paste", "file", "sheet"].map(function (t) {
+        var label = { paste: "Paste from a spreadsheet", file: "Upload a CSV file", sheet: "Google Sheet link" }[t];
+        return '<button role="tab" aria-selected="' + (ui.importTab === t) + '" data-action="import-tab" data-tab="' + t + '">' + label + "</button>";
+      }).join("") + "</div>";
+    if (ui.importTab === "paste") {
+      h += '<p class="small">In Google Sheets, select your rows (headers too), copy, and paste here.</p>' +
+        '<textarea class="import-box" data-action="import-text" placeholder="Category&#9;Value&#9;Question&#9;Answer">' + esc(ui.importText) + "</textarea>";
+    } else if (ui.importTab === "file") {
+      h += '<p class="small">In Google Sheets: File, Download, Comma-separated values (.csv). Then choose that file.</p>' +
+        '<input type="file" accept=".csv,.tsv,.txt,text/csv" data-action="import-file">';
+    } else {
+      h += '<p class="small">In Google Sheets, click Share and set General access to <strong>Anyone with the link: Viewer</strong>. Copy the link and paste it here. The game can reload the sheet whenever you edit it.</p>' +
+        '<div class="row"><input type="url" style="flex:1;min-width:240px" placeholder="https://docs.google.com/spreadsheets/d/..." data-action="import-sheet" value="' + esc(ui.importSheet) + '">' +
+        '<button data-action="load-sheet">Load sheet</button></div>';
+    }
+    if (ui.importMsg) h += '<p class="' + ui.importMsg.cls + '">' + esc(ui.importMsg.text) + "</p>";
+    if (ui.preview) h += previewHtml(ui.preview);
+    h += "</section>";
+
+    h += '<p class="muted small" style="margin-top:24px">Keys during a game: <strong>Space</strong> show answer · <strong>1–9, 0</strong> mark a team (Right, Wrong, Pass) · <strong>Enter</strong> done · <strong>B</strong> boards up countdown · <strong>T</strong> timer · <strong>Esc</strong> back to board · <strong>F</strong> full screen.</p>';
+    h += "</div>";
+    return h;
+  }
+
+  function previewHtml(p) {
+    var h = '<div class="preview">';
+    p.errors.forEach(function (e) { h += '<p class="msg-err">' + esc(e) + "</p>"; });
+    p.warnings.forEach(function (w) { h += '<p class="msg-warn">' + esc(w) + "</p>"; });
+    if (p.categories.length) {
+      h += '<p class="msg-ok">Found ' + p.categories.length + " categories and " + p.count + " questions" + (p.final ? ", plus a Final" : "") + (p.spares ? ", and " + p.spares + " spares" : "") + ".</p>";
+      var rows = Math.max.apply(null, p.categories.map(function (c) { return c.questions.length; }));
+      h += "<table><thead><tr>" + p.categories.map(function (c) { return "<th>" + esc(c.name) + "</th>"; }).join("") + "</tr></thead><tbody>";
+      for (var r = 0; r < rows; r++) {
+        h += "<tr>" + p.categories.map(function (c) {
+          var q = c.questions[r];
+          return q ? "<td><strong>" + fmt(q.value) + "</strong> " + esc(q.q) + '<br><span class="muted">' + esc(q.a) + "</span></td>" : "<td></td>";
+        }).join("") + "</tr>";
+      }
+      h += "</tbody></table>";
+      if (p.final) h += '<p><strong>Final (' + esc(p.final.category) + "):</strong> " + esc(p.final.q) + ' <span class="muted">' + esc(p.final.a) + "</span></p>";
+      if (!p.errors.length) {
+        h += '<div class="row"><input type="text" placeholder="Name this set, e.g. Cells review" data-action="import-name" value="' + esc(ui.importName) + '" style="flex:1;min-width:220px">' +
+          '<button class="primary" data-action="save-set">Save set</button></div>';
+      }
+    }
+    return h + "</div>";
+  }
+
+  // ----- Board -----
+  function renderBoard() {
+    var cats = game.categories;
+    var rows = Math.max.apply(null, cats.map(function (c) { return c.questions.length; }).concat([0]));
+    var left = remainingTiles();
+    var picker = game.teams[game.picker];
+    var h = topbar(
+      (picker ? '<span class="picker">Picking: <strong>' + esc(picker.name) + "</strong></span>" : "") +
+      '<button class="ghost" data-action="undo"' + (game.history.length ? "" : " disabled") + ">Undo</button>" +
+      '<button class="ghost" data-action="adjust">Adjust scores</button>' +
+      (game.final
+        ? '<button class="primary" data-action="go-final">Go to Final' + (left ? " (" + left + " left)" : "") + "</button>"
+        : '<button class="primary" data-action="end-game">End game</button>')
+    );
+    h += '<div class="board-wrap"><div class="board" style="grid-template-columns:repeat(' + cats.length + ',1fr);grid-template-rows:auto repeat(' + rows + ',1fr)">';
+    cats.forEach(function (c) { h += '<div class="cat">' + esc(c.name) + "</div>"; });
+    for (var r = 0; r < rows; r++) {
+      cats.forEach(function (c, ci) {
+        var q = c.questions[r];
+        if (!q) h += '<div class="tile played" aria-hidden="true"></div>';
+        else if (q.played) h += '<button class="tile played" disabled aria-label="' + esc(c.name) + " " + q.value + ' (played)"></button>';
+        else h += '<button class="tile" data-action="open-q" data-ci="' + ci + '" data-qi="' + r + '" aria-label="' + esc(c.name) + " for " + q.value + '">' + fmt(q.value) + "</button>";
+      });
+    }
+    h += "</div>" + scoresHtml(true) + "</div>";
+    return h;
+  }
+
+  // ----- Question -----
+  function renderQuestion() {
+    var cur = game.current;
+    var cat = game.categories[cur.ci];
+    var q = cat.questions[cur.qi];
+    var h = topbar();
+    h += '<div class="qscreen">';
+    h += '<div class="qhead"><span class="qcat">' + esc(cat.name) + '</span><span class="qval">' + fmt(q.value) + "</span>" +
+      '<span class="spacer"></span>' +
+      (cur.stage === "ask" ? '<span id="timer-slot" class="row">' + timerHtml() + "</span>" +
+      '<button class="ghost" data-action="boards-up">3, 2, 1, boards up</button>' : "") +
+      '<button class="ghost" data-action="back-board">Back to board</button></div>';
+    h += '<div class="qbody">';
+    if (ui.boardsUp) h += '<div class="boards-up">' + esc(ui.boardsUp) + "</div>";
+    else {
+      h += '<div class="qtext">' + esc(q.q) + "</div>";
+      if (q.img) h += '<img class="qimg" src="' + esc(q.img) + '" alt="">';
+      if (cur.stage === "answer") h += '<div class="answer"><span class="label">Answer</span>' + esc(q.a) + "</div>";
+    }
+    h += "</div>";
+    if (cur.stage === "ask") {
+      h += '<div class="row"><span class="spacer"></span><button class="primary" data-action="show-answer" data-autofocus style="font-size:1.3rem">Show answer</button></div>';
+    } else {
+      h += '<div class="scoring"><div class="row"><h3>Mark each team that held up a board</h3><span class="spacer"></span>' +
+        '<span class="muted small">Unmarked teams pass (no change)</span></div><div class="team-rows">';
+      game.teams.forEach(function (t, i) {
+        var m = cur.marks[i] || "P";
+        h += '<div class="team-row"><span class="key">' + (i < 10 ? (i + 1) % 10 : "") + '</span><span class="tn">' + esc(t.name) + "</span>" +
+          '<button data-action="mark" data-team="' + i + '" data-mark="R" aria-pressed="' + (m === "R") + '">Right</button>' +
+          '<button data-action="mark" data-team="' + i + '" data-mark="W" aria-pressed="' + (m === "W") + '">Wrong</button>' +
+          '<button data-action="mark" data-team="' + i + '" data-mark="P" aria-pressed="' + (m === "P") + '">Pass</button></div>';
+      });
+      h += '</div><div class="row" style="margin-top:12px"><span class="spacer"></span>' +
+        '<button class="primary" data-action="score-done" data-autofocus style="font-size:1.3rem">Done: update scores</button></div></div>';
+    }
+    h += "</div>";
+    return h;
+  }
+
+  // ----- Final -----
+  function maxWager(team) { return Math.max(team.score, FINAL_MIN_WAGER_CAP); }
+
+  function renderFinal() {
+    var f = game.final;
+    var h = topbar('<span class="picker"><strong>Final</strong></span>');
+    h += '<div class="qscreen">';
+    h += '<div class="qhead"><span class="qcat">Final: ' + esc(f.category) + '</span><span class="spacer"></span>' +
+      (f.stage === "question" ? '<span id="timer-slot" class="row">' + timerHtml() + "</span>" : "") + "</div>";
+
+    if (f.stage === "category") {
+      h += '<div class="qbody"><div class="qtext">The Final category is</div><div class="answer" style="font-size:clamp(2rem,6vw,5rem)">' + esc(f.category) + "</div>" +
+        '<p class="muted" style="font-size:1.4rem">Each team writes a wager on its board: from 0 up to its score (or up to ' + FINAL_MIN_WAGER_CAP + " if its score is lower).</p></div>";
+      h += '<div class="row"><span class="spacer"></span><button class="primary" data-action="final-wagers" data-autofocus style="font-size:1.3rem">Enter wagers</button></div>';
+    } else if (f.stage === "wager") {
+      h += '<div class="scoring"><h3>Type each team\'s wager</h3><div class="team-rows">';
+      game.teams.forEach(function (t, i) {
+        var w = f.wagers[i] == null ? "" : f.wagers[i];
+        h += '<div class="team-row"><span class="tn">' + esc(t.name) + ' <span class="muted small">(' + fmt(t.score) + ")</span></span>" +
+          '<input type="number" min="0" max="' + maxWager(t) + '" step="1" inputmode="numeric" data-action="wager" data-team="' + i + '" value="' + esc(w) + '"' + (i === 0 ? " data-autofocus" : "") + ">" +
+          '<span class="max">max ' + fmt(maxWager(t)) + "</span></div>";
+      });
+      h += '</div><p class="muted small">Blank counts as 0. Wagers above a team\'s max are lowered to the max.</p>' +
+        '<div class="row"><button class="ghost" data-action="final-back-category">Back</button><span class="spacer"></span><button class="primary" data-action="final-question" style="font-size:1.3rem">Show the Final question</button></div></div>';
+    } else {
+      h += '<div class="qbody">';
+      if (ui.boardsUp) h += '<div class="boards-up">' + esc(ui.boardsUp) + "</div>";
+      else {
+        h += '<div class="qtext">' + esc(f.q) + "</div>";
+        if (f.img) h += '<img class="qimg" src="' + esc(f.img) + '" alt="">';
+        if (f.stage === "answer") h += '<div class="answer"><span class="label">Answer</span>' + esc(f.a) + "</div>";
+      }
+      h += "</div>";
+      if (f.stage === "question") {
+        h += '<div class="row"><button class="ghost" data-action="boards-up">3, 2, 1, boards up</button><span class="spacer"></span><button class="primary" data-action="final-answer" data-autofocus style="font-size:1.3rem">Show answer</button></div>';
+      } else {
+        h += '<div class="scoring"><h3>Mark each team</h3><div class="team-rows">';
+        game.teams.forEach(function (t, i) {
+          var m = f.results[i] || "";
+          var w = f.wagers[i] || 0;
+          h += '<div class="team-row"><span class="key">' + (i < 10 ? (i + 1) % 10 : "") + '</span><span class="tn">' + esc(t.name) + ' <span class="muted small">wager ' + fmt(w) + "</span></span>" +
+            '<button data-action="final-mark" data-team="' + i + '" data-mark="R" aria-pressed="' + (m === "R") + '">Right</button>' +
+            '<button data-action="final-mark" data-team="' + i + '" data-mark="W" aria-pressed="' + (m === "W") + '">Wrong</button></div>';
+        });
+        h += '</div><div class="row" style="margin-top:12px"><span class="spacer"></span><button class="primary" data-action="final-done" style="font-size:1.3rem">Show final results</button></div></div>';
+      }
+    }
+    h += "</div>";
+    return h;
+  }
+
+  // ----- End -----
+  function renderEnd() {
+    var order = game.teams.map(function (t, i) { return { t: t, i: i }; })
+      .sort(function (a, b) { return b.t.score - a.t.score; });
+    var h = '<div class="endscreen"><h1>Final scores</h1><div class="podium">';
+    var rank = 0, prev = null;
+    order.forEach(function (o, idx) {
+      if (o.t.score !== prev) { rank = idx + 1; prev = o.t.score; }
+      h += '<div class="place"><span class="rank">' + rank + '.</span><span>' + esc(o.t.name) + '</span><span class="pts">' + fmt(o.t.score) + "</span></div>";
+    });
+    h += "</div>";
+
+    var review = reviewList();
+    h += '<section class="card review"><div class="row"><h2>Questions to review</h2><span class="spacer"></span>' +
+      '<button class="ghost" data-action="copy-review">Copy the list</button></div>' +
+      '<p class="muted small">Sorted by how few teams got them right. Passing counts as not right.</p>';
+    if (!review.length) h += "<p>No questions were played.</p>";
+    else {
+      h += "<table><thead><tr><th>Question</th><th>Answer</th><th>Right</th><th>Wrong</th><th>Pass</th></tr></thead><tbody>";
+      review.forEach(function (r) {
+        var pct = Math.round(100 * r.right / r.total);
+        h += "<tr><td><span class=\"muted small\">" + esc(r.cat) + " " + (r.value === "Final" ? "Final" : fmt(r.value)) + "</span><br>" + esc(r.q) + "</td><td>" + esc(r.a) + "</td>" +
+          '<td class="num"><span class="bar" style="width:' + Math.max(4, pct * 0.6) + 'px"></span> ' + r.right + "</td><td class=\"num\">" + r.wrong + "</td><td class=\"num\">" + r.pass + "</td></tr>";
+      });
+      h += "</tbody></table>";
+    }
+    h += "</section>";
+    h += '<div class="row" style="margin-top:18px"><button class="primary" data-action="new-game">New game</button>' +
+      (game.history.length ? '<button class="ghost" data-action="undo-end">Undo last step</button>' : "") + "</div></div>";
+    return h;
+  }
+
+  function reviewList() {
+    var list = [];
+    var n = game.teams.length;
+    game.categories.forEach(function (c) {
+      c.questions.forEach(function (q) {
+        if (!q.played || !q.results) return;
+        var r = 0, w = 0;
+        q.results.forEach(function (m) { if (m === "R") r++; else if (m === "W") w++; });
+        list.push({ cat: c.name, value: q.value, q: q.q, a: q.a, right: r, wrong: w, pass: n - r - w, total: n });
+      });
+    });
+    var f = game.final;
+    if (f && f.stage === "done") {
+      var fr = 0, fw = 0;
+      game.teams.forEach(function (t, i) { if (f.results[i] === "R") fr++; else if (f.results[i] === "W") fw++; });
+      list.push({ cat: f.category, value: "Final", q: f.q, a: f.a, right: fr, wrong: fw, pass: n - fr - fw, total: n });
+    }
+    return list.sort(function (a, b) { return a.right / a.total - b.right / b.total || b.wrong - a.wrong; });
+  }
+
+  // ----- Modals -----
+  function renderModal() {
+    var m = ui.modal;
+    var h = '<div class="modal-back" data-action="modal-close-bg"><div class="modal" role="dialog" aria-modal="true">';
+    if (m.type === "confirm") {
+      h += "<h2>" + esc(m.title) + "</h2><p>" + esc(m.text) + "</p>" +
+        '<div class="row"><span class="spacer"></span><button class="ghost" data-action="modal-close">Cancel</button>' +
+        '<button class="primary" data-action="modal-ok" data-autofocus>' + esc(m.ok) + "</button></div>";
+    } else if (m.type === "adjust") {
+      h += "<h2>Adjust scores</h2><p class=\"muted small\">Type the correct score for any team. Click a team's score on the board to change who picks next.</p>";
+      game.teams.forEach(function (t, i) {
+        h += '<div class="adjust-row"><input type="text" maxlength="24" class="tn" aria-label="Team name" data-adjust-name="' + i + '" value="' + esc(t.name) + '">' +
+          '<input type="number" step="100" aria-label="Score" data-adjust-score="' + i + '" value="' + t.score + '"></div>';
+      });
+      h += '<div class="row"><span class="spacer"></span><button class="ghost" data-action="modal-close">Cancel</button><button class="primary" data-action="adjust-save">Save</button></div>';
+    } else if (m.type === "menu") {
+      h += "<h2>Menu</h2><div class=\"set-list\">" +
+        '<button class="ghost" data-action="to-setup">Back to setup (game is saved)</button>' +
+        '<button class="ghost" data-action="adjust">Adjust scores or team names</button>' +
+        (game.phase === "board" ? '<button class="ghost" data-action="end-game">End game now and show results</button>' : "") +
+        '<button class="ghost" data-action="modal-close">Close</button></div>';
+    }
+    return h + "</div></div>";
+  }
+
+  // ---------- Actions ----------
+  function startGame() {
+    var set = findSet(prefs.setId);
+    if (!set) return;
+    var built = buildSet(set.csv);
+    if (built.errors.length || !built.categories.length) {
+      toast("That set has problems: " + (built.errors[0] || "no questions"));
+      return;
+    }
+    var names = prefs.teamNames.map(function (n, i) { return n.trim() || "Team " + (i + 1); });
+    game = newGame(set, names);
+    ui.warnedTime = false;
+    ui.deltas = null;
+    ui.view = "game";
+    saveGame();
+    render();
+  }
+
+  function openQuestion(ci, qi) {
+    game.phase = "question";
+    game.current = { ci: ci, qi: qi, stage: "ask", marks: game.teams.map(function () { return "P"; }) };
+    ui.deltas = null;
+    ui.boardsUp = null;
+    timerReset(game.settings.timer);
+    saveGame();
+    render();
+    if (game.settings.timer) timerStart();
+  }
+
+  function showAnswer() {
+    timerStop();
+    ui.boardsUp = null;
+    game.current.stage = "answer";
+    saveGame();
+    render();
+  }
+
+  function scoreDone() {
+    var cur = game.current;
+    var q = game.categories[cur.ci].questions[cur.qi];
+    var deltas = cur.marks.map(function (m) { return m === "R" ? q.value : m === "W" ? -q.value : 0; });
+    game.teams.forEach(function (t, i) { t.score += deltas[i]; });
+    q.played = true;
+    q.results = cur.marks.slice();
+    game.history.push({ type: "q", ci: cur.ci, qi: cur.qi, deltas: deltas, picker: game.picker });
+    game.picker = (game.picker + 1) % game.teams.length;
+    game.current = null;
+    game.phase = "board";
+    ui.deltas = deltas;
+    timerStop();
+    saveGame();
+    render();
+    var nonzero = deltas.some(function (d) { return d; });
+    if (nonzero) beep(660, 120);
+    setTimeout(function () {
+      if (ui.deltas === deltas) { ui.deltas = null; if (game && game.phase === "board" && !ui.modal) render(); }
+    }, 4000);
+    if (remainingTiles() === 0) {
+      if (game.final) confirmBox("Board finished", "Every question has been played. Go to Final?", "Go to Final", startFinal);
+      else confirmBox("Board finished", "Every question has been played. Show the final scores?", "Show results", endGame);
+    }
+  }
+
+  function undo() {
+    var last = game.history.pop();
+    if (!last) return;
+    if (last.type === "q") {
+      game.teams.forEach(function (t, i) { t.score -= last.deltas[i]; });
+      var q = game.categories[last.ci].questions[last.qi];
+      q.played = false;
+      q.results = null;
+      game.picker = last.picker;
+      game.phase = "board";
+    } else if (last.type === "final") {
+      game.teams.forEach(function (t, i) { t.score -= last.deltas[i]; });
+      game.final.stage = "answer";
+      game.phase = "final";
+      timerReset(0);
+    } else if (last.type === "end") {
+      game.phase = "board";
+    } else if (last.type === "to-final") {
+      game.final.stage = "category";
+      game.phase = "board";
+    }
+    ui.deltas = null;
+    saveGame();
+    render();
+  }
+
+  function startFinal() {
+    if (!game.final) return endGame();
+    game.history.push({ type: "to-final" });
+    game.phase = "final";
+    game.final.stage = "category";
+    game.final.wagers = game.teams.map(function () { return null; });
+    game.final.results = game.teams.map(function () { return ""; });
+    ui.boardsUp = null;
+    timerReset(0);
+    saveGame();
+    render();
+  }
+
+  function readWagers() {
+    app.querySelectorAll("[data-action=wager]").forEach(function (el) {
+      var i = +el.dataset.team;
+      var v = el.value === "" ? null : Math.round(Math.abs(+el.value || 0));
+      if (v != null) v = Math.min(v, maxWager(game.teams[i]));
+      game.final.wagers[i] = v;
+    });
+  }
+
+  function finalDone() {
+    var f = game.final;
+    var deltas = game.teams.map(function (t, i) {
+      var w = f.wagers[i] || 0;
+      return f.results[i] === "R" ? w : f.results[i] === "W" ? -w : 0;
+    });
+    game.teams.forEach(function (t, i) { t.score += deltas[i]; });
+    game.history.push({ type: "final", deltas: deltas });
+    f.stage = "done";
+    game.phase = "end";
+    timerStop();
+    saveGame();
+    beep(523, 150, 0); beep(659, 150, 0.15); beep(784, 300, 0.3);
+    render();
+  }
+
+  function endGame() {
+    game.history.push({ type: "end" });
+    game.phase = "end";
+    ui.modal = null;
+    saveGame();
+    render();
+  }
+
+  function confirmBox(title, text, ok, fn) {
+    ui.modal = { type: "confirm", title: title, text: text, ok: ok, fn: fn };
+    render();
+  }
+
+  function boardsUpCountdown() {
+    timerStop();
+    var steps = ["3", "2", "1", "Boards up!"];
+    var i = 0;
+    function next() {
+      ui.boardsUp = steps[i];
+      beep(i < 3 ? 600 : 900, i < 3 ? 120 : 400);
+      render();
+      i++;
+      if (i < steps.length) setTimeout(next, 800);
+      else setTimeout(function () { ui.boardsUp = null; render(); }, 1600);
+    }
+    next();
+  }
+
+  function setPreview(text, sheetUrl) {
+    ui.importText = ui.importTab === "paste" ? text : ui.importText;
+    ui.preview = text.trim() ? buildSet(text) : null;
+    ui.preview && (ui.preview.raw = text);
+    ui.preview && (ui.preview.sheetUrl = sheetUrl || "");
+    ui.importMsg = null;
+  }
+
+  function toggleFullscreen() {
+    if (!document.fullscreenElement) {
+      (document.documentElement.requestFullscreen || function () {}).call(document.documentElement);
+    } else if (document.exitFullscreen) document.exitFullscreen();
+  }
+
+  function setToCsvRows(set) {
+    return parseDelimited(set.csv);
+  }
+
+  // ---------- Event handling ----------
+  app.addEventListener("click", function (e) {
+    var el = e.target.closest("[data-action]");
+    if (!el) return;
+    var a = el.dataset.action;
+    if (a === "modal-close-bg") {
+      if (e.target === el) { ui.modal = null; render(); }
+      return;
+    }
+    switch (a) {
+      case "pick-set": prefs.setId = el.dataset.id; savePrefs(); render(); break;
+      case "start":
+        if (game && game.phase !== "end") confirmBox("Start a new game?", "This replaces the game in progress.", "Start new game", startGame);
+        else startGame();
+        break;
+      case "resume": ui.view = "game"; render(); break;
+      case "import-tab": ui.importTab = el.dataset.tab; ui.importMsg = null; render(); break;
+      case "template": e.preventDefault(); download("question-set-template.csv", TEMPLATE_CSV); break;
+      case "load-sheet": {
+        var input = app.querySelector("[data-action=import-sheet]");
+        ui.importSheet = input ? input.value.trim() : ui.importSheet;
+        ui.importMsg = { cls: "muted", text: "Loading the sheet..." };
+        render();
+        fetchSheet(ui.importSheet).then(function (text) {
+          setPreview(text, ui.importSheet);
+          render();
+        }).catch(function (err) {
+          ui.importMsg = { cls: "msg-err", text: err.message || "Couldn't load that sheet." };
+          render();
+        });
+        break;
+      }
+      case "save-set": {
+        var p = ui.preview;
+        if (!p || p.errors.length) return;
+        var nameEl = app.querySelector("[data-action=import-name]");
+        var name = (nameEl && nameEl.value.trim()) || "Question set " + new Date().toLocaleDateString();
+        var set = { id: uid(), name: name, csv: p.raw, sheetUrl: p.sheetUrl || "", saved: Date.now() };
+        storeSet(set);
+        prefs.setId = set.id;
+        savePrefs();
+        ui.preview = null; ui.importText = ""; ui.importName = ""; ui.importSheet = "";
+        ui.importMsg = { cls: "msg-ok", text: 'Saved "' + name + '". It is selected above.' };
+        render();
+        break;
+      }
+      case "refresh-set": {
+        var s = findSet(el.dataset.id);
+        if (!s || !s.sheetUrl) return;
+        toast("Reloading from Google Sheets...");
+        fetchSheet(s.sheetUrl).then(function (text) {
+          var b = buildSet(text);
+          if (b.errors.length) throw new Error(b.errors[0]);
+          s.csv = text; s.saved = Date.now();
+          storeSet(s);
+          toast('Updated "' + s.name + '" from the sheet.');
+          render();
+        }).catch(function (err) { toast(err.message || "Couldn't reload the sheet."); });
+        break;
+      }
+      case "export-set": {
+        var es = findSet(el.dataset.id);
+        if (es) download(es.name.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") + ".csv", toCsv(setToCsvRows(es)));
+        break;
+      }
+      case "delete-set": {
+        var ds = findSet(el.dataset.id);
+        if (ds) confirmBox("Delete this set?", 'Delete "' + ds.name + '" from this computer? Download a CSV first if you want to keep it.', "Delete", function () {
+          deleteSet(ds.id);
+          if (prefs.setId === ds.id) prefs.setId = null;
+          savePrefs();
+          render();
+        });
+        break;
+      }
+      case "open-q": openQuestion(+el.dataset.ci, +el.dataset.qi); break;
+      case "show-answer": showAnswer(); break;
+      case "mark": game.current.marks[+el.dataset.team] = el.dataset.mark; saveGame(); render(); break;
+      case "score-done": scoreDone(); break;
+      case "back-board":
+        timerStop(); ui.boardsUp = null;
+        game.phase = "board"; game.current = null; saveGame(); render();
+        break;
+      case "timer-toggle":
+        if (timer.running) timerStop(); else timerStart();
+        paintTimer();
+        break;
+      case "boards-up": boardsUpCountdown(); break;
+      case "undo": case "undo-end": undo(); break;
+      case "adjust": ui.modal = { type: "adjust" }; render(); break;
+      case "adjust-save":
+        game.teams.forEach(function (t, i) {
+          var n = app.querySelector('[data-adjust-name="' + i + '"]');
+          var s = app.querySelector('[data-adjust-score="' + i + '"]');
+          if (n && n.value.trim()) t.name = n.value.trim();
+          if (s && s.value !== "" && !isNaN(+s.value)) t.score = Math.round(+s.value);
+        });
+        ui.modal = null; saveGame(); render();
+        break;
+      case "set-picker": if (game.phase === "board") { game.picker = +el.dataset.team; saveGame(); render(); } break;
+      case "go-final": {
+        var left = remainingTiles();
+        if (left) confirmBox("Go to Final?", "This skips the " + left + " question" + (left === 1 ? "" : "s") + " still on the board.", "Go to Final", startFinal);
+        else startFinal();
+        break;
+      }
+      case "end-game":
+        confirmBox("End the game?", "Show the final scores now" + (game.final ? " and skip the Final" : "") + "?", "End game", endGame);
+        break;
+      case "final-wagers": game.final.stage = "wager"; saveGame(); render(); break;
+      case "final-back-category": readWagers(); game.final.stage = "category"; saveGame(); render(); break;
+      case "final-question":
+        readWagers();
+        game.final.stage = "question";
+        ui.boardsUp = null;
+        timerReset(game.settings.finalTimer);
+        saveGame(); render();
+        if (game.settings.finalTimer) timerStart();
+        break;
+      case "final-answer": timerStop(); ui.boardsUp = null; game.final.stage = "answer"; saveGame(); render(); break;
+      case "final-mark": game.final.results[+el.dataset.team] = el.dataset.mark; saveGame(); render(); break;
+      case "final-done": finalDone(); break;
+      case "copy-review": {
+        var text = reviewList().filter(function (r) { return r.right < r.total; }).map(function (r) {
+          return r.cat + " (" + r.value + "): " + r.q + " | Answer: " + r.a + " | " + r.right + " of " + r.total + " right";
+        }).join("\n");
+        (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject()).then(
+          function () { toast("Copied the missed questions."); },
+          function () { toast("Couldn't copy. Select the table and copy it instead."); }
+        );
+        break;
+      }
+      case "new-game": ui.view = "setup"; render(); break;
+      case "menu": ui.modal = { type: "menu" }; render(); break;
+      case "to-setup": ui.modal = null; timerStop(); ui.view = "setup"; render(); break;
+      case "sound": game.settings.sound = !game.settings.sound; saveGame(); render(); break;
+      case "fullscreen": toggleFullscreen(); break;
+      case "modal-close": ui.modal = null; render(); break;
+      case "modal-ok": { var fn = ui.modal && ui.modal.fn; ui.modal = null; if (fn) fn(); else render(); break; }
+    }
+  });
+
+  app.addEventListener("input", function (e) {
+    var el = e.target;
+    var a = el.dataset.action;
+    if (a === "team-name") { prefs.teamNames[+el.dataset.team] = el.value; savePrefs(); }
+    else if (a === "import-text") {
+      ui.importText = el.value;
+      clearTimeout(ui.pasteTimer);
+      ui.pasteTimer = setTimeout(function () {
+        setPreview(ui.importText);
+        // Re-render without losing the textarea's cursor
+        var pos = el.selectionStart;
+        render();
+        var ta = app.querySelector("[data-action=import-text]");
+        if (ta) { ta.focus(); ta.setSelectionRange(pos, pos); }
+      }, 400);
+    } else if (a === "import-sheet") ui.importSheet = el.value;
+    else if (a === "import-name") ui.importName = el.value;
+    else if (a === "wager") {
+      var i = +el.dataset.team;
+      game.final.wagers[i] = el.value === "" ? null : Math.abs(Math.round(+el.value || 0));
+      saveGame();
+    }
+  });
+
+  app.addEventListener("change", function (e) {
+    var el = e.target;
+    var a = el.dataset.action;
+    if (a === "team-count") {
+      var n = +el.value;
+      var names = prefs.teamNames.slice(0, n);
+      while (names.length < n) names.push("Team " + (names.length + 1));
+      prefs.teamNames = names;
+      savePrefs();
+      render();
+    } else if (a === "opt") {
+      var k = el.dataset.opt;
+      prefs[k] = k === "endTime" ? el.value : k === "sound" ? el.value === "1" : +el.value;
+      savePrefs();
+    } else if (a === "import-file") {
+      var file = el.files && el.files[0];
+      if (!file) return;
+      var reader = new FileReader();
+      reader.onload = function () {
+        ui.importName = file.name.replace(/\.(csv|tsv|txt)$/i, "").replace(/[_-]+/g, " ");
+        setPreview(String(reader.result));
+        render();
+      };
+      reader.readAsText(file);
+    }
+  });
+
+  document.addEventListener("keydown", function (e) {
+    var tag = (e.target.tagName || "").toLowerCase();
+    var typing = tag === "input" || tag === "textarea" || tag === "select";
+    if (ui.modal) {
+      if (e.key === "Escape") { ui.modal = null; render(); }
+      return;
+    }
+    if (!game || ui.view === "setup") return;
+    if (typing) {
+      if (e.key === "Enter" && game.phase === "final" && game.final.stage === "wager") {
+        e.preventDefault();
+        app.querySelector("[data-action=final-question]").click();
+      }
+      return;
+    }
+    var k = e.key;
+    if (k === "f" || k === "F") { toggleFullscreen(); return; }
+    if (game.phase === "question") {
+      var cur = game.current;
+      if (k === "Escape") { app.querySelector("[data-action=back-board]").click(); return; }
+      if (k === "t" || k === "T") { app.querySelector("[data-action=timer-toggle]") && app.querySelector("[data-action=timer-toggle]").click(); return; }
+      if (k === "b" || k === "B") { boardsUpCountdown(); return; }
+      if (cur.stage === "ask" && (k === " " || k === "Enter")) { e.preventDefault(); showAnswer(); return; }
+      if (cur.stage === "answer") {
+        if (/^[0-9]$/.test(k)) {
+          var i = k === "0" ? 9 : +k - 1;
+          if (i < game.teams.length) {
+            var order = { P: "R", R: "W", W: "P" };
+            cur.marks[i] = order[cur.marks[i] || "P"];
+            saveGame(); render();
+          }
+          return;
+        }
+        if (k === "Enter") { e.preventDefault(); scoreDone(); }
+      }
+    } else if (game.phase === "final") {
+      var f = game.final;
+      if (k === "t" || k === "T") { var tb = app.querySelector("[data-action=timer-toggle]"); if (tb) tb.click(); return; }
+      if ((k === "b" || k === "B") && f.stage === "question") { boardsUpCountdown(); return; }
+      if (f.stage === "question" && (k === " " || k === "Enter")) { e.preventDefault(); app.querySelector("[data-action=final-answer]").click(); return; }
+      if (f.stage === "answer" && /^[0-9]$/.test(k)) {
+        var j = k === "0" ? 9 : +k - 1;
+        if (j < game.teams.length) {
+          f.results[j] = f.results[j] === "R" ? "W" : f.results[j] === "W" ? "" : "R";
+          saveGame(); render();
+        }
+      }
+    }
+  });
+
+  // If a saved game exists, the setup screen offers to resume it.
+  render();
+})();

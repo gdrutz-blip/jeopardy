@@ -1,0 +1,34 @@
+# Class Review Game
+
+A free, Jeopardy-style review game for whole-class review on a projector. One board of 5 categories by 5 questions, plus a Final question.
+
+- **Every team plays every question.** Teams write answers on whiteboards and hold them up together. Right adds the tile's points, wrong subtracts them, a blank board is a pass.
+- **Fast scoring.** After the answer shows, tap Right, Wrong or Pass for each team (or press number keys), then Done.
+- **Go to Final at any time**, skipping questions still on the board. Teams wager from 0 up to their score, or up to 500 if their score is lower.
+- **Auto-saves** after every question, so a refresh or the bell doesn't lose the game.
+- **Questions to review** at the end: the questions the fewest teams got right.
+- Optional question timer, "3, 2, 1, boards up" countdown, class-end clock with a reminder to go to Final, score adjustments and Undo.
+
+Nothing is sent anywhere: games and question sets are stored in the browser on the computer running the game.
+
+## Question sets
+
+Use a spreadsheet with these columns:
+
+| Category | Value | Question | Answer | Image (optional) |
+| --- | --- | --- | --- | --- |
+| Cell Basics | 100 | Which organelle controls the cell? | Nucleus | |
+| Cell Basics | SPARE | A spare question, ignored by the game | ... | |
+| Osmosis in Action | FINAL | The Final question | ... | |
+
+Load it on the setup screen by pasting rows from Google Sheets, uploading a CSV file, or giving a Google Sheet link (shared as "Anyone with the link can view").
+
+Built-in sets live in `sets/*.csv`. After adding or editing one, run `python3 tools/build_sets.py` to rebuild `sets/builtin.js`.
+
+## Running it
+
+Open `index.html` in a browser, or publish the repository with GitHub Pages (Settings, Pages, deploy from the `main` branch).
+
+## Keyboard
+
+Space: show answer · 1–9, 0: mark a team (Right, Wrong, Pass) · Enter: done · B: boards-up countdown · T: timer · Esc: back to board · F: full screen.
