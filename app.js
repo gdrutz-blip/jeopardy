@@ -413,7 +413,7 @@
       (extra || "") +
       '<span class="spacer"></span>' +
       clockHtml() +
-      '<button class="ghost" data-action="sound" title="Sound on or off">' + (game.settings.sound ? "Sound on" : "Sound off") + "</button>" +
+      '<button class="ghost" data-action="sound" title="Sound on or off">' + (game.settings.sound ? "Mute" : "Unmute") + "</button>" +
       '<button class="ghost" data-action="fullscreen" title="Full screen (F)">Full screen</button>' +
       '<button class="ghost" data-action="menu">Menu</button>' +
       "</div>";
@@ -518,7 +518,7 @@
     if (ui.preview) h += previewHtml(ui.preview);
     h += "</section>";
 
-    h += '<p class="muted small" style="margin-top:24px">Keys during a game: <strong>Space</strong> show answer · <strong>1–9, 0</strong> mark a team (Right, Wrong, Pass) · <strong>Enter</strong> done · <strong>B</strong> boards up countdown · <strong>T</strong> timer · <strong>Esc</strong> back to board · <strong>F</strong> full screen.</p>';
+    h += '<p class="muted small" style="margin-top:24px">Keys during a game: <strong>Space</strong> show answer · <strong>1–9, 0</strong> mark a team (Right, Wrong, Pass) · <strong>Enter</strong> done · <strong>R</strong> random question · <strong>B</strong> boards up, then show the answer · <strong>T</strong> timer · <strong>Esc</strong> back to board · <strong>F</strong> full screen.</p>';
     h += "</div>";
     return h;
   }
@@ -556,7 +556,7 @@
     var h = topbar(
       (picker ? '<span class="picker">Picking: <strong>' + esc(picker.name) + "</strong></span>" : "") +
       '<button class="ghost" data-action="undo"' + (game.history.length ? "" : " disabled") + ">Undo</button>" +
-      '<button class="ghost" data-action="adjust">Adjust scores</button>' +
+      (left ? '<button data-action="random-q" title="Pick a random question (R)">Random question</button>' : "") +
       (game.final
         ? '<button class="primary" data-action="go-final">Go to Final' + (left ? " (" + left + " left)" : "") + "</button>"
         : '<button class="primary" data-action="end-game">End game</button>')
@@ -585,7 +585,7 @@
     h += '<div class="qhead"><span class="qcat">' + esc(cat.name) + '</span><span class="qval">' + fmt(q.value) + "</span>" +
       '<span class="spacer"></span>' +
       (cur.stage === "ask" ? '<span id="timer-slot" class="row">' + timerHtml() + "</span>" +
-      '<button class="ghost" data-action="boards-up">3, 2, 1, boards up</button>' : "") +
+      '<button class="ghost" data-action="boards-up" title="Counts down, then shows the answer (B)">3, 2, 1, boards up</button>' : "") +
       '<button class="ghost" data-action="back-board">Back to board</button></div>';
     h += '<div class="qbody">';
     if (ui.boardsUp) h += '<div class="boards-up">' + esc(ui.boardsUp) + "</div>";
@@ -797,7 +797,7 @@
     var nonzero = deltas.some(function (d) { return d; });
     if (nonzero) beep(660, 120);
     setTimeout(function () {
-      if (ui.deltas === deltas) { ui.deltas = null; if (game && game.phase === "board" && !ui.modal) render(); }
+      if (ui.deltas === deltas) { ui.deltas = null; if (game && game.phase === "board" && !ui.modal && !ui.scrambling) render(); }
     }, 4000);
     if (remainingTiles() === 0) {
       if (game.final) confirmBox("Board finished", "Every question has been played. Go to Final?", "Go to Final", startFinal);
@@ -892,9 +892,53 @@
       render();
       i++;
       if (i < steps.length) setTimeout(next, 800);
-      else setTimeout(function () { ui.boardsUp = null; render(); }, 1600);
+      else setTimeout(revealAfterBoardsUp, 1200);
     }
+    if (ui.countingDown) return;
+    ui.countingDown = true;
     next();
+  }
+
+  // Boards are up, so nobody can change an answer: show the answer right away.
+  function revealAfterBoardsUp() {
+    ui.countingDown = false;
+    ui.boardsUp = null;
+    if (game.phase === "question" && game.current && game.current.stage === "ask") showAnswer();
+    else if (game.phase === "final" && game.final.stage === "question") {
+      game.final.stage = "answer";
+      saveGame();
+      render();
+    } else render();
+  }
+
+  // Random question: a short scramble across the open tiles, then it opens one.
+  function randomQuestion() {
+    if (ui.scrambling) return;
+    var tiles = Array.prototype.slice.call(app.querySelectorAll("button.tile[data-action=open-q]"));
+    if (!tiles.length) return;
+    ui.scrambling = true;
+    var pick = tiles[Math.floor(Math.random() * tiles.length)];
+    var steps = Math.min(16, tiles.length > 1 ? 16 : 1);
+    var prev = null;
+    var n = 0;
+    function step() {
+      if (prev) prev.classList.remove("scramble");
+      var el = n === steps - 1 ? pick : tiles[Math.floor(Math.random() * tiles.length)];
+      if (n < steps - 1 && el === prev && tiles.length > 1) el = tiles[(tiles.indexOf(el) + 1) % tiles.length];
+      el.classList.add("scramble");
+      beep(n === steps - 1 ? 880 : 500 + n * 20, n === steps - 1 ? 300 : 50);
+      prev = el;
+      n++;
+      if (n < steps) setTimeout(step, 60 + n * n * 1.6);
+      else {
+        el.classList.add("chosen");
+        setTimeout(function () {
+          ui.scrambling = false;
+          openQuestion(+pick.dataset.ci, +pick.dataset.qi);
+        }, 900);
+      }
+    }
+    step();
   }
 
   function setPreview(text, sheetUrl) {
@@ -990,7 +1034,8 @@
         });
         break;
       }
-      case "open-q": openQuestion(+el.dataset.ci, +el.dataset.qi); break;
+      case "open-q": if (!ui.scrambling) openQuestion(+el.dataset.ci, +el.dataset.qi); break;
+      case "random-q": randomQuestion(); break;
       case "show-answer": showAnswer(); break;
       case "mark": game.current.marks[+el.dataset.team] = el.dataset.mark; saveGame(); render(); break;
       case "score-done": scoreDone(); break;
@@ -1125,6 +1170,7 @@
     }
     var k = e.key;
     if (k === "f" || k === "F") { toggleFullscreen(); return; }
+    if (game.phase === "board" && (k === "r" || k === "R")) { randomQuestion(); return; }
     if (game.phase === "question") {
       var cur = game.current;
       if (k === "Escape") { app.querySelector("[data-action=back-board]").click(); return; }

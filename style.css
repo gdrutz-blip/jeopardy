@@ -194,6 +194,8 @@ textarea.import-box {
   text-shadow: 2px 2px 0 rgba(0, 0, 0, 0.45);
 }
 .board .tile:hover { background: var(--tile-hover); }
+.board .tile.scramble { background: var(--gold); color: #10204d; text-shadow: none; transform: scale(1.04); }
+.board .tile.chosen { animation: pulse 0.3s ease-in-out 3; }
 .board .tile.played { background: var(--tile-played); color: transparent; text-shadow: none; cursor: default; }
 
 /* ---------- Scoreboard ---------- */

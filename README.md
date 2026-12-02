@@ -7,7 +7,9 @@ A free, Jeopardy-style review game for whole-class review on a projector. One bo
 - **Go to Final at any time**, skipping questions still on the board. Teams wager from 0 up to their score, or up to 500 if their score is lower.
 - **Auto-saves** after every question, so a refresh or the bell doesn't lose the game.
 - **Questions to review** at the end: the questions the fewest teams got right.
-- Optional question timer, "3, 2, 1, boards up" countdown, class-end clock with a reminder to go to Final, score adjustments and Undo.
+- **Random question** button: a quick scramble across the open tiles lands on one.
+- **"3, 2, 1, boards up"** countdown that shows the answer as soon as boards are up.
+- Optional question timer, class-end clock with a reminder to go to Final, score adjustments and Undo.
 
 Nothing is sent anywhere: games and question sets are stored in the browser on the computer running the game.
 
@@ -31,4 +33,4 @@ Open `index.html` in a browser, or publish the repository with GitHub Pages (Set
 
 ## Keyboard
 
-Space: show answer · 1–9, 0: mark a team (Right, Wrong, Pass) · Enter: done · B: boards-up countdown · T: timer · Esc: back to board · F: full screen.
+Space: show answer · 1–9, 0: mark a team (Right, Wrong, Pass) · Enter: done · R: random question · B: boards up, then show the answer · T: timer · Esc: back to board · F: full screen.
