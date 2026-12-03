@@ -16,6 +16,8 @@
   var MAX_ROWS = 6;
   var WARN_MINUTES = 8;
   var FINAL_MIN_WAGER_CAP = 500;
+  var PALETTE = ["#e6194b", "#3cb44b", "#ff9f1c", "#4363d8", "#a24bd8", "#2ec4b6",
+    "#f032e6", "#9a6324", "#bcf60c", "#ff6b6b", "#008080", "#fabebe"];
   var TEMPLATE_CSV =
     "Category,Value,Question,Answer,Image\n" +
     "Category A,100,An easy question,Its answer,\n" +
@@ -60,6 +62,19 @@
     return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
   }
   function $(sel) { return document.querySelector(sel); }
+
+  // Google Drive share links don't display as images; turn them into a direct image link.
+  function imgUrl(u) {
+    u = String(u || "").trim();
+    var m = u.match(/drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?(?:export=\w+&)?id=)([a-zA-Z0-9_-]+)/);
+    return m ? "https://drive.google.com/thumbnail?id=" + m[1] + "&sz=w1600" : u;
+  }
+  function imgHtml(u) {
+    if (!u) return "";
+    return '<img class="qimg" src="' + esc(imgUrl(u)) + '" alt="" onerror="this.outerHTML=\'<p class=&quot;muted small&quot;>The picture for this question did not load. Check that its link is shared publicly.</p>\'">';
+  }
+  function teamColor(i) { return (game && game.teams[i] && game.teams[i].color) || PALETTE[i % PALETTE.length]; }
+  function dot(i) { return '<span class="dot" style="background:' + teamColor(i) + '"></span>'; }
 
   // ---------- CSV / TSV parsing ----------
   function parseDelimited(text) {
@@ -239,8 +254,11 @@
     finalTimer: 60,
     endTime: "",
     sound: true,
+    comeback: false,
+    teamColors: [],
     setId: null,
   }, load(KEYS.prefs, {}));
+  function prefColor(i) { return prefs.teamColors[i] || PALETTE[i % PALETTE.length]; }
   function savePrefs() { save(KEYS.prefs, prefs); }
 
   // ---------- Game state ----------
@@ -268,7 +286,8 @@
       setName: set.name,
       setId: set.id,
       started: Date.now(),
-      teams: teamNames.map(function (n) { return { name: n, score: 0 }; }),
+      teams: teamNames.map(function (n, i) { return { name: n, score: 0, color: prefColor(i) }; }),
+      comebackUsed: false,
       categories: built.categories.map(function (c) {
         return {
           name: c.name,
@@ -282,7 +301,7 @@
       history: [],
       phase: "board", // board | question | final | end
       current: null,  // {ci, qi, stage: 'ask'|'answer', marks: []}
-      settings: { timer: prefs.timer, finalTimer: prefs.finalTimer, endTime: prefs.endTime, sound: prefs.sound },
+      settings: { timer: prefs.timer, finalTimer: prefs.finalTimer, endTime: prefs.endTime, sound: prefs.sound, comeback: !!prefs.comeback },
     };
   }
 
@@ -326,10 +345,16 @@
     timer.handle = setInterval(function () {
       timer.left--;
       if (timer.left <= 3 && timer.left > 0) beep(880, 90);
+      else if (timer.left <= 10 && timer.left > 0) beep(1200, 25);
       if (timer.left <= 0) {
         timer.left = 0;
         timerStop();
-        timeUpSound();
+        paintTimer();
+        // Pens down: go straight into "3, 2, 1, boards up", which then shows the answer.
+        var asking = (game.phase === "question" && game.current && game.current.stage === "ask") ||
+          (game.phase === "final" && game.final.stage === "question");
+        if (asking) boardsUpCountdown(); else timeUpSound();
+        return;
       }
       paintTimer();
     }, 1000);
@@ -423,7 +448,7 @@
     return '<div class="scores">' + game.teams.map(function (t, i) {
       var d = ui.deltas && ui.deltas[i];
       var deltaHtml = d ? '<div class="delta ' + (d > 0 ? "up" : "down") + '">' + (d > 0 ? "+" : "") + fmt(d) + "</div>" : '<div class="delta"></div>';
-      return '<div class="score' + (withPicker && game.picker === i ? " picking" : "") + '" data-action="set-picker" data-team="' + i + '" title="Click to make this team pick next">' +
+      return '<div class="score' + (withPicker && game.picker === i ? " picking" : "") + '" style="--team:' + teamColor(i) + '" data-action="set-picker" data-team="' + i + '" title="Click to make this team pick next">' +
         '<div class="tname">' + esc(t.name) + "</div>" +
         '<div class="tpts' + (t.score < 0 ? " neg" : "") + '">' + fmt(t.score) + "</div>" +
         deltaHtml + "</div>";
@@ -473,23 +498,27 @@
       '<div class="row" style="margin-bottom:14px"><label for="team-count"><strong>Number of teams</strong></label>' +
       '<select id="team-count" data-action="team-count">';
     for (var n = 2; n <= MAX_TEAMS; n++) h += '<option value="' + n + '"' + (n === names.length ? " selected" : "") + ">" + n + "</option>";
-    h += "</select></div><div class=\"teams-grid\">";
+    h += '</select></div><p class="muted small">Click a colour to change it.</p><div class="teams-grid">';
     names.forEach(function (name, i) {
-      h += '<input type="text" maxlength="24" aria-label="Team ' + (i + 1) + ' name" data-action="team-name" data-team="' + i + '" value="' + esc(name) + '">';
+      h += '<div class="team-input"><button class="swatch" style="background:' + prefColor(i) + '" data-action="team-color" data-team="' + i + '" aria-label="Change colour for team ' + (i + 1) + '" title="Change colour"></button>' +
+        '<input type="text" maxlength="24" aria-label="Team ' + (i + 1) + ' name" data-action="team-name" data-team="' + i + '" value="' + esc(name) + '"></div>';
     });
     h += "</div></section>";
 
     // Options
     h += '<section class="card"><h2>3. Options</h2><div class="row">' +
       '<div class="field"><label for="opt-timer">Question timer</label><select id="opt-timer" data-action="opt" data-opt="timer">' +
-      [0, 15, 20, 30, 45, 60, 90].map(function (s) { return '<option value="' + s + '"' + (s === prefs.timer ? " selected" : "") + ">" + (s ? s + " seconds" : "No timer") + "</option>"; }).join("") +
+      [0, 15, 20, 25, 30, 45, 60, 90].map(function (s) { return '<option value="' + s + '"' + (s === prefs.timer ? " selected" : "") + ">" + (s ? s + " seconds" : "No timer") + "</option>"; }).join("") +
       "</select></div>" +
       '<div class="field"><label for="opt-final">Final timer</label><select id="opt-final" data-action="opt" data-opt="finalTimer">' +
       [0, 30, 45, 60, 90, 120].map(function (s) { return '<option value="' + s + '"' + (s === prefs.finalTimer ? " selected" : "") + ">" + (s ? s + " seconds" : "No timer") + "</option>"; }).join("") +
       "</select></div>" +
       '<div class="field"><label for="opt-end">Class ends at (optional)</label><input type="time" id="opt-end" data-action="opt" data-opt="endTime" value="' + esc(prefs.endTime) + '"></div>' +
       '<div class="field"><label for="opt-sound">Sound</label><select id="opt-sound" data-action="opt" data-opt="sound"><option value="1"' + (prefs.sound ? " selected" : "") + '>On</option><option value="0"' + (prefs.sound ? "" : " selected") + ">Off</option></select></div>" +
-      '</div><p class="muted small">With an end time, the board shows minutes left and reminds you to go to Final ' + WARN_MINUTES + " minutes before the bell.</p></section>";
+      '<div class="field"><label for="opt-comeback">Comeback question</label><select id="opt-comeback" data-action="opt" data-opt="comeback"><option value="0"' + (prefs.comeback ? "" : " selected") + '>Off</option><option value="1"' + (prefs.comeback ? " selected" : "") + ">On</option></select></div>" +
+      '</div><p class="muted small">The question timer is writing time: it ticks for the last 10 seconds, then runs "3, 2, 1, boards up" and shows the answer. ' +
+      "With an end time, the board shows minutes left and reminds you to go to Final " + WARN_MINUTES + " minutes before the bell. " +
+      "Comeback question: once, about halfway through, the last-place team scores double if it gets the question right.</p></section>";
 
     h += '<div class="row" style="margin-top:18px"><button class="primary" data-action="start"' + (prefs.setId ? "" : " disabled") + ' style="font-size:1.3rem">' + (resume ? "Start a new game" : "Start game") + "</button>" +
       (resume ? '<span class="muted small">Starting a new game replaces the one in progress.</span>' : "") + "</div>";
@@ -518,7 +547,7 @@
     if (ui.preview) h += previewHtml(ui.preview);
     h += "</section>";
 
-    h += '<p class="muted small" style="margin-top:24px">Keys during a game: <strong>Space</strong> show answer · <strong>1–9, 0</strong> mark a team (Right, Wrong, Pass) · <strong>Enter</strong> done · <strong>R</strong> random question · <strong>B</strong> boards up, then show the answer · <strong>T</strong> timer · <strong>Esc</strong> back to board · <strong>F</strong> full screen.</p>';
+    h += '<p class="muted small" style="margin-top:24px">Keys during a game: <strong>Space</strong> show answer · <strong>1–9, 0</strong> mark a team (Right, Wrong, Pass) · <strong>A</strong> everyone right · <strong>Enter</strong> done · <strong>R</strong> random question · <strong>B</strong> boards up, then show the answer · <strong>T</strong> timer · <strong>Esc</strong> back to board · <strong>F</strong> full screen.</p>';
     h += "</div>";
     return h;
   }
@@ -587,11 +616,15 @@
       (cur.stage === "ask" ? '<span id="timer-slot" class="row">' + timerHtml() + "</span>" +
       '<button class="ghost" data-action="boards-up" title="Counts down, then shows the answer (B)">3, 2, 1, boards up</button>' : "") +
       '<button class="ghost" data-action="back-board">Back to board</button></div>';
+    if (cur.comeback) {
+      h += '<div class="comeback">Comeback question! ' + cur.comeback.map(function (i) { return dot(i) + esc(game.teams[i].name); }).join(", ") +
+        " score" + (cur.comeback.length === 1 ? "s" : "") + " double if right.</div>";
+    }
     h += '<div class="qbody">';
     if (ui.boardsUp) h += '<div class="boards-up">' + esc(ui.boardsUp) + "</div>";
     else {
       h += '<div class="qtext">' + esc(q.q) + "</div>";
-      if (q.img) h += '<img class="qimg" src="' + esc(q.img) + '" alt="">';
+      h += imgHtml(q.img);
       if (cur.stage === "answer") h += '<div class="answer"><span class="label">Answer</span>' + esc(q.a) + "</div>";
     }
     h += "</div>";
@@ -599,10 +632,14 @@
       h += '<div class="row"><span class="spacer"></span><button class="primary" data-action="show-answer" data-autofocus style="font-size:1.3rem">Show answer</button></div>';
     } else {
       h += '<div class="scoring"><div class="row"><h3>Mark each team that held up a board</h3><span class="spacer"></span>' +
-        '<span class="muted small">Unmarked teams pass (no change)</span></div><div class="team-rows">';
+        '<button class="ghost" data-action="mark-all" data-mark="R" title="Key A">Everyone right</button>' +
+        '<button class="ghost" data-action="mark-all" data-mark="W">Everyone wrong</button>' +
+        '<button class="ghost" data-action="mark-all" data-mark="P">Clear</button></div>' +
+        '<p class="muted small" style="margin:4px 0 8px">Unmarked teams pass (no change). Number keys cycle a team: Right, Wrong, Pass.</p><div class="team-rows">';
       game.teams.forEach(function (t, i) {
         var m = cur.marks[i] || "P";
-        h += '<div class="team-row"><span class="key">' + (i < 10 ? (i + 1) % 10 : "") + '</span><span class="tn">' + esc(t.name) + "</span>" +
+        var dbl = cur.comeback && cur.comeback.indexOf(i) >= 0 ? ' <span class="x2">x2</span>' : "";
+        h += '<div class="team-row"><span class="key">' + (i < 10 ? (i + 1) % 10 : "") + "</span>" + dot(i) + '<span class="tn">' + esc(t.name) + dbl + "</span>" +
           '<button data-action="mark" data-team="' + i + '" data-mark="R" aria-pressed="' + (m === "R") + '">Right</button>' +
           '<button data-action="mark" data-team="' + i + '" data-mark="W" aria-pressed="' + (m === "W") + '">Wrong</button>' +
           '<button data-action="mark" data-team="' + i + '" data-mark="P" aria-pressed="' + (m === "P") + '">Pass</button></div>';
@@ -632,7 +669,7 @@
       h += '<div class="scoring"><h3>Type each team\'s wager</h3><div class="team-rows">';
       game.teams.forEach(function (t, i) {
         var w = f.wagers[i] == null ? "" : f.wagers[i];
-        h += '<div class="team-row"><span class="tn">' + esc(t.name) + ' <span class="muted small">(' + fmt(t.score) + ")</span></span>" +
+        h += '<div class="team-row">' + dot(i) + '<span class="tn">' + esc(t.name) + ' <span class="muted small">(' + fmt(t.score) + ")</span></span>" +
           '<input type="number" min="0" max="' + maxWager(t) + '" step="1" inputmode="numeric" data-action="wager" data-team="' + i + '" value="' + esc(w) + '"' + (i === 0 ? " data-autofocus" : "") + ">" +
           '<span class="max">max ' + fmt(maxWager(t)) + "</span></div>";
       });
@@ -643,7 +680,7 @@
       if (ui.boardsUp) h += '<div class="boards-up">' + esc(ui.boardsUp) + "</div>";
       else {
         h += '<div class="qtext">' + esc(f.q) + "</div>";
-        if (f.img) h += '<img class="qimg" src="' + esc(f.img) + '" alt="">';
+        h += imgHtml(f.img);
         if (f.stage === "answer") h += '<div class="answer"><span class="label">Answer</span>' + esc(f.a) + "</div>";
       }
       h += "</div>";
@@ -654,7 +691,7 @@
         game.teams.forEach(function (t, i) {
           var m = f.results[i] || "";
           var w = f.wagers[i] || 0;
-          h += '<div class="team-row"><span class="key">' + (i < 10 ? (i + 1) % 10 : "") + '</span><span class="tn">' + esc(t.name) + ' <span class="muted small">wager ' + fmt(w) + "</span></span>" +
+          h += '<div class="team-row"><span class="key">' + (i < 10 ? (i + 1) % 10 : "") + "</span>" + dot(i) + '<span class="tn">' + esc(t.name) + ' <span class="muted small">wager ' + fmt(w) + "</span></span>" +
             '<button data-action="final-mark" data-team="' + i + '" data-mark="R" aria-pressed="' + (m === "R") + '">Right</button>' +
             '<button data-action="final-mark" data-team="' + i + '" data-mark="W" aria-pressed="' + (m === "W") + '">Wrong</button></div>';
         });
@@ -669,13 +706,34 @@
   function renderEnd() {
     var order = game.teams.map(function (t, i) { return { t: t, i: i }; })
       .sort(function (a, b) { return b.t.score - a.t.score; });
-    var h = '<div class="endscreen"><h1>Final scores</h1><div class="podium">';
     var rank = 0, prev = null;
     order.forEach(function (o, idx) {
       if (o.t.score !== prev) { rank = idx + 1; prev = o.t.score; }
-      h += '<div class="place"><span class="rank">' + rank + '.</span><span>' + esc(o.t.name) + '</span><span class="pts">' + fmt(o.t.score) + "</span></div>";
+      o.rank = rank;
     });
-    h += "</div>";
+    var h = '<div class="confetti" aria-hidden="true">';
+    for (var c = 0; c < 70; c++) {
+      h += '<i style="left:' + (Math.random() * 100).toFixed(1) + "%;background:" + teamColor(order[c % Math.min(3, order.length)].i) +
+        ";animation-delay:" + (Math.random() * 2.5).toFixed(2) + "s;animation-duration:" + (2.8 + Math.random() * 2).toFixed(2) + 's"></i>';
+    }
+    h += '</div><div class="endscreen"><h1>Final scores</h1>';
+    // Podium: 2nd, 1st, 3rd from left to right
+    var top = order.slice(0, 3);
+    var slots = top.length === 3 ? [top[1], top[0], top[2]] : top.length === 2 ? [top[1], top[0]] : top;
+    var ords = { 1: "1st", 2: "2nd", 3: "3rd" };
+    h += '<div class="podium-stage">' + slots.map(function (o) {
+      return '<div class="step step-' + Math.min(o.rank, 3) + '">' +
+        '<div class="pname" style="color:' + teamColor(o.i) + '">' + esc(o.t.name) + "</div>" +
+        '<div class="ppts">' + fmt(o.t.score) + "</div>" +
+        '<div class="block" style="background:' + teamColor(o.i) + '"><span>' + (ords[o.rank] || o.rank + "th") + "</span></div></div>";
+    }).join("") + "</div>";
+    if (order.length > 3) {
+      h += '<div class="podium">';
+      order.slice(3).forEach(function (o) {
+        h += '<div class="place" style="border-left:10px solid ' + teamColor(o.i) + '"><span class="rank">' + o.rank + '.</span><span>' + esc(o.t.name) + '</span><span class="pts">' + fmt(o.t.score) + "</span></div>";
+      });
+      h += "</div>";
+    }
 
     var review = reviewList();
     h += '<section class="card review"><div class="row"><h2>Questions to review</h2><span class="spacer"></span>' +
@@ -762,13 +820,27 @@
 
   function openQuestion(ci, qi) {
     game.phase = "question";
-    game.current = { ci: ci, qi: qi, stage: "ask", marks: game.teams.map(function () { return "P"; }) };
+    game.current = { ci: ci, qi: qi, stage: "ask", marks: game.teams.map(function () { return "P"; }), comeback: comebackTeams() };
     ui.deltas = null;
     ui.boardsUp = null;
     timerReset(game.settings.timer);
     saveGame();
     render();
     if (game.settings.timer) timerStart();
+  }
+
+  // Once per game, when about half the board is played, the last-place team(s) score double if right.
+  function comebackTeams() {
+    if (!game.settings.comeback || game.comebackUsed) return null;
+    var total = 0;
+    game.categories.forEach(function (c) { total += c.questions.length; });
+    if (remainingTiles() > Math.ceil(total / 2)) return null;
+    var scores = game.teams.map(function (t) { return t.score; });
+    var low = Math.min.apply(null, scores);
+    if (low === Math.max.apply(null, scores)) return null; // everyone tied: wait
+    var last = [];
+    scores.forEach(function (s, i) { if (s === low) last.push(i); });
+    return last;
   }
 
   function showAnswer() {
@@ -782,11 +854,15 @@
   function scoreDone() {
     var cur = game.current;
     var q = game.categories[cur.ci].questions[cur.qi];
-    var deltas = cur.marks.map(function (m) { return m === "R" ? q.value : m === "W" ? -q.value : 0; });
+    var deltas = cur.marks.map(function (m, i) {
+      var dbl = m === "R" && cur.comeback && cur.comeback.indexOf(i) >= 0 ? 2 : 1;
+      return m === "R" ? q.value * dbl : m === "W" ? -q.value : 0;
+    });
+    if (cur.comeback) game.comebackUsed = true;
     game.teams.forEach(function (t, i) { t.score += deltas[i]; });
     q.played = true;
     q.results = cur.marks.slice();
-    game.history.push({ type: "q", ci: cur.ci, qi: cur.qi, deltas: deltas, picker: game.picker });
+    game.history.push({ type: "q", ci: cur.ci, qi: cur.qi, deltas: deltas, picker: game.picker, comeback: !!cur.comeback });
     game.picker = (game.picker + 1) % game.teams.length;
     game.current = null;
     game.phase = "board";
@@ -814,6 +890,7 @@
       q.played = false;
       q.results = null;
       game.picker = last.picker;
+      if (last.comeback) game.comebackUsed = false;
       game.phase = "board";
     } else if (last.type === "final") {
       game.teams.forEach(function (t, i) { t.score -= last.deltas[i]; });
@@ -1038,6 +1115,18 @@
       case "random-q": randomQuestion(); break;
       case "show-answer": showAnswer(); break;
       case "mark": game.current.marks[+el.dataset.team] = el.dataset.mark; saveGame(); render(); break;
+      case "mark-all": game.current.marks = game.teams.map(function () { return el.dataset.mark; }); saveGame(); render(); break;
+      case "team-color": {
+        var ti = +el.dataset.team;
+        var used = prefs.teamNames.map(function (_, j) { return j === ti ? null : prefColor(j); });
+        var start = PALETTE.indexOf(prefColor(ti));
+        for (var step = 1; step <= PALETTE.length; step++) {
+          var cand = PALETTE[(start + step) % PALETTE.length];
+          if (used.indexOf(cand) < 0) { prefs.teamColors[ti] = cand; break; }
+        }
+        savePrefs(); render();
+        break;
+      }
       case "score-done": scoreDone(); break;
       case "back-board":
         timerStop(); ui.boardsUp = null;
@@ -1138,7 +1227,7 @@
       render();
     } else if (a === "opt") {
       var k = el.dataset.opt;
-      prefs[k] = k === "endTime" ? el.value : k === "sound" ? el.value === "1" : +el.value;
+      prefs[k] = k === "endTime" ? el.value : (k === "sound" || k === "comeback") ? el.value === "1" : +el.value;
       savePrefs();
     } else if (a === "import-file") {
       var file = el.files && el.files[0];
@@ -1187,6 +1276,7 @@
           }
           return;
         }
+        if (k === "a" || k === "A") { app.querySelector('[data-action=mark-all][data-mark="R"]').click(); return; }
         if (k === "Enter") { e.preventDefault(); scoreDone(); }
       }
     } else if (game.phase === "final") {

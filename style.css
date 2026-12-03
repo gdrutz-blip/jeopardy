@@ -211,7 +211,8 @@ textarea.import-box {
   text-align: center;
   border: 3px solid transparent;
 }
-.score.picking { border-color: var(--gold); }
+.score { border-top: 8px solid var(--team, var(--panel)); }
+.score.picking { border-color: var(--gold); border-top-color: var(--team, var(--gold)); }
 .score .tname { font-size: clamp(0.85rem, 1.4vw, 1.25rem); font-weight: bold; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .score .tpts { font-size: clamp(1.4rem, 2.8vw, 2.4rem); font-weight: bold; }
 .score .tpts.neg { color: #ff9c9c; }
@@ -306,7 +307,6 @@ textarea.import-box {
   font-size: clamp(1.1rem, 2.4vw, 1.8rem);
   font-weight: bold;
 }
-.podium .place:first-child { background: var(--gold); color: #10204d; }
 .podium .rank { width: 2.2em; }
 .podium .pts { margin-left: auto; }
 .review table { width: 100%; border-collapse: collapse; }
@@ -355,4 +355,72 @@ textarea.import-box {
   .team-rows { grid-template-columns: 1fr; }
   #app.game-view { height: auto; }
   .board-wrap { min-height: 100vh; }
+}
+
+/* ---------- Team colours ---------- */
+.team-input { display: flex; gap: 8px; align-items: center; }
+.swatch { width: 38px; height: 38px; flex: none; padding: 0; border-radius: 50%; border: 3px solid #fff; }
+.swatch:hover { filter: brightness(1.1); }
+.dot { display: inline-block; width: 14px; height: 14px; border-radius: 50%; flex: none; vertical-align: middle; margin-right: 4px; }
+.x2 { background: var(--gold); color: #10204d; border-radius: 6px; padding: 0 6px; font-size: 0.85rem; }
+.comeback {
+  background: var(--gold);
+  color: #10204d;
+  font-weight: bold;
+  font-size: clamp(1.1rem, 2.4vw, 1.8rem);
+  text-align: center;
+  border-radius: 12px;
+  padding: 8px 14px;
+}
+.comeback .dot { width: 0.8em; height: 0.8em; border: 2px solid #10204d; }
+
+/* ---------- Podium ---------- */
+.podium-stage {
+  display: flex;
+  justify-content: center;
+  align-items: flex-end;
+  gap: 14px;
+  margin: 10px 0 24px;
+}
+.step { flex: 1; max-width: 260px; text-align: center; animation: rise 0.8s ease-out both; }
+.step-1 { animation-delay: 1s; }
+.step-2 { animation-delay: 0.5s; }
+.step-3 { animation-delay: 0s; }
+.pname { font-size: clamp(1.1rem, 2.8vw, 2.2rem); font-weight: bold; overflow-wrap: anywhere; text-shadow: 1px 1px 0 rgba(0,0,0,0.5); }
+.ppts { font-size: clamp(1rem, 2.2vw, 1.6rem); font-weight: bold; margin: 4px 0 8px; }
+.block {
+  border-radius: 12px 12px 0 0;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 12px;
+  font-size: clamp(1.6rem, 4vw, 3.2rem);
+  font-weight: bold;
+  color: #fff;
+  text-shadow: 2px 2px 0 rgba(0,0,0,0.45);
+  box-shadow: inset 0 -12px 0 rgba(0,0,0,0.18);
+}
+.step-1 .block { height: 180px; }
+.step-2 .block { height: 130px; }
+.step-3 .block { height: 95px; }
+@keyframes rise { from { opacity: 0; transform: translateY(60px); } to { opacity: 1; transform: none; } }
+.confetti { position: fixed; inset: 0; pointer-events: none; overflow: hidden; z-index: 5; }
+.confetti i {
+  position: absolute;
+  top: -20px;
+  width: 10px;
+  height: 16px;
+  border-radius: 2px;
+  opacity: 0.9;
+  animation: fall linear 2 both;
+}
+@keyframes fall { to { transform: translateY(110vh) rotate(720deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .confetti { display: none; }
+  .step { animation: none; }
+}
+@media (max-width: 640px) {
+  .step-1 .block { height: 150px; }
+  .step-2 .block { height: 110px; }
+  .step-3 .block { height: 80px; }
 }

@@ -9,7 +9,12 @@ A free, Jeopardy-style review game for whole-class review on a projector. One bo
 - **Questions to review** at the end: the questions the fewest teams got right.
 - **Random question** button: a quick scramble across the open tiles lands on one.
 - **"3, 2, 1, boards up"** countdown that shows the answer as soon as boards are up.
-- Optional question timer, class-end clock with a reminder to go to Final, score adjustments and Undo.
+- **Writing timer** (default 30 seconds) ticks for the last 10 seconds, then runs "3, 2, 1, boards up" and shows the answer.
+- **Everyone right / Everyone wrong** buttons (A key for everyone right) alongside per-team number keys.
+- **Team colours** chosen at setup, and a **podium** with confetti at the end.
+- Optional **Comeback question**: once, about halfway through, the last-place team scores double if right.
+- **Pictures**: put an image link in the Image column. Google Drive share links work if the file is shared as "Anyone with the link".
+- Optional class-end clock with a reminder to go to Final, score adjustments and Undo.
 
 Nothing is sent anywhere: games and question sets are stored in the browser on the computer running the game.
 
@@ -33,4 +38,4 @@ Open `index.html` in a browser, or publish the repository with GitHub Pages (Set
 
 ## Keyboard
 
-Space: show answer · 1–9, 0: mark a team (Right, Wrong, Pass) · Enter: done · R: random question · B: boards up, then show the answer · T: timer · Esc: back to board · F: full screen.
+Space: show answer · 1–9, 0: mark a team (Right, Wrong, Pass) · A: everyone right · Enter: done · R: random question · B: boards up, then show the answer · T: timer · Esc: back to board · F: full screen.
