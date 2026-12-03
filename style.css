@@ -424,3 +424,12 @@ textarea.import-box {
   .step-2 .block { height: 110px; }
   .step-3 .block { height: 80px; }
 }
+
+.ready-note {
+  background: var(--gold);
+  color: #10204d;
+  font-weight: bold;
+  font-size: clamp(1rem, 2vw, 1.5rem);
+  border-radius: 10px;
+  padding: 8px 14px;
+}

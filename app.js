@@ -350,7 +350,7 @@
         timer.left = 0;
         timerStop();
         paintTimer();
-        // Pens down: go straight into "3, 2, 1, boards up", which then shows the answer.
+        // Pens down: go straight into "3, 2, 1, boards up". The teacher reveals the answer.
         var asking = (game.phase === "question" && game.current && game.current.stage === "ask") ||
           (game.phase === "final" && game.final.stage === "question");
         if (asking) boardsUpCountdown(); else timeUpSound();
@@ -516,7 +516,7 @@
       '<div class="field"><label for="opt-end">Class ends at (optional)</label><input type="time" id="opt-end" data-action="opt" data-opt="endTime" value="' + esc(prefs.endTime) + '"></div>' +
       '<div class="field"><label for="opt-sound">Sound</label><select id="opt-sound" data-action="opt" data-opt="sound"><option value="1"' + (prefs.sound ? " selected" : "") + '>On</option><option value="0"' + (prefs.sound ? "" : " selected") + ">Off</option></select></div>" +
       '<div class="field"><label for="opt-comeback">Comeback question</label><select id="opt-comeback" data-action="opt" data-opt="comeback"><option value="0"' + (prefs.comeback ? "" : " selected") + '>Off</option><option value="1"' + (prefs.comeback ? " selected" : "") + ">On</option></select></div>" +
-      '</div><p class="muted small">The question timer is writing time: it ticks for the last 10 seconds, then runs "3, 2, 1, boards up" and shows the answer. ' +
+      '</div><p class="muted small">The question timer is writing time: it ticks for the last 10 seconds, then runs "3, 2, 1, boards up". You reveal the answer once every board is up. ' +
       "With an end time, the board shows minutes left and reminds you to go to Final " + WARN_MINUTES + " minutes before the bell. " +
       "Comeback question: once, about halfway through, the last-place team scores double if it gets the question right.</p></section>";
 
@@ -547,7 +547,7 @@
     if (ui.preview) h += previewHtml(ui.preview);
     h += "</section>";
 
-    h += '<p class="muted small" style="margin-top:24px">Keys during a game: <strong>Space</strong> show answer · <strong>1–9, 0</strong> mark a team (Right, Wrong, Pass) · <strong>A</strong> everyone right · <strong>Enter</strong> done · <strong>R</strong> random question · <strong>B</strong> boards up, then show the answer · <strong>T</strong> timer · <strong>Esc</strong> back to board · <strong>F</strong> full screen.</p>';
+    h += '<p class="muted small" style="margin-top:24px">Keys during a game: <strong>Space</strong> reveal answer · <strong>1–9, 0</strong> mark a team (Right, Wrong, Pass) · <strong>A</strong> everyone right · <strong>Enter</strong> done · <strong>R</strong> random question · <strong>B</strong> boards up countdown · <strong>T</strong> timer · <strong>Esc</strong> back to board · <strong>F</strong> full screen.</p>';
     h += "</div>";
     return h;
   }
@@ -614,7 +614,7 @@
     h += '<div class="qhead"><span class="qcat">' + esc(cat.name) + '</span><span class="qval">' + fmt(q.value) + "</span>" +
       '<span class="spacer"></span>' +
       (cur.stage === "ask" ? '<span id="timer-slot" class="row">' + timerHtml() + "</span>" +
-      '<button class="ghost" data-action="boards-up" title="Counts down, then shows the answer (B)">3, 2, 1, boards up</button>' : "") +
+      '<button class="ghost" data-action="boards-up" title="3, 2, 1 countdown (B)">3, 2, 1, boards up</button>' : "") +
       '<button class="ghost" data-action="back-board">Back to board</button></div>';
     if (cur.comeback) {
       h += '<div class="comeback">Comeback question! ' + cur.comeback.map(function (i) { return dot(i) + esc(game.teams[i].name); }).join(", ") +
@@ -629,7 +629,7 @@
     }
     h += "</div>";
     if (cur.stage === "ask") {
-      h += '<div class="row"><span class="spacer"></span><button class="primary" data-action="show-answer" data-autofocus style="font-size:1.3rem">Show answer</button></div>';
+      h += '<div class="row">' + (ui.boardsReady ? '<span class="ready-note">Boards up! Check that every board is up.</span>' : "") + '<span class="spacer"></span><button class="primary" data-action="show-answer" data-autofocus style="font-size:1.3rem">Reveal answer</button></div>';
     } else {
       h += '<div class="scoring"><div class="row"><h3>Mark each team that held up a board</h3><span class="spacer"></span>' +
         '<button class="ghost" data-action="mark-all" data-mark="R" title="Key A">Everyone right</button>' +
@@ -685,7 +685,7 @@
       }
       h += "</div>";
       if (f.stage === "question") {
-        h += '<div class="row"><button class="ghost" data-action="boards-up">3, 2, 1, boards up</button><span class="spacer"></span><button class="primary" data-action="final-answer" data-autofocus style="font-size:1.3rem">Show answer</button></div>';
+        h += '<div class="row"><button class="ghost" data-action="boards-up">3, 2, 1, boards up</button>' + (ui.boardsReady ? '<span class="ready-note">Boards up! Check that every board is up.</span>' : "") + '<span class="spacer"></span><button class="primary" data-action="final-answer" data-autofocus style="font-size:1.3rem">Reveal answer</button></div>';
       } else {
         h += '<div class="scoring"><h3>Mark each team</h3><div class="team-rows">';
         game.teams.forEach(function (t, i) {
@@ -822,7 +822,7 @@
     game.phase = "question";
     game.current = { ci: ci, qi: qi, stage: "ask", marks: game.teams.map(function () { return "P"; }), comeback: comebackTeams() };
     ui.deltas = null;
-    ui.boardsUp = null;
+    ui.boardsUp = null; ui.boardsReady = false;
     timerReset(game.settings.timer);
     saveGame();
     render();
@@ -845,7 +845,7 @@
 
   function showAnswer() {
     timerStop();
-    ui.boardsUp = null;
+    ui.boardsUp = null; ui.boardsReady = false;
     game.current.stage = "answer";
     saveGame();
     render();
@@ -915,7 +915,7 @@
     game.final.stage = "category";
     game.final.wagers = game.teams.map(function () { return null; });
     game.final.results = game.teams.map(function () { return ""; });
-    ui.boardsUp = null;
+    ui.boardsUp = null; ui.boardsReady = false;
     timerReset(0);
     saveGame();
     render();
@@ -976,16 +976,14 @@
     next();
   }
 
-  // Boards are up, so nobody can change an answer: show the answer right away.
+  // Countdown finished: boards are up. Keep the question on screen until the teacher reveals the answer.
   function revealAfterBoardsUp() {
     ui.countingDown = false;
     ui.boardsUp = null;
-    if (game.phase === "question" && game.current && game.current.stage === "ask") showAnswer();
-    else if (game.phase === "final" && game.final.stage === "question") {
-      game.final.stage = "answer";
-      saveGame();
-      render();
-    } else render();
+    // The answer waits for the teacher, so every board can be checked first.
+    ui.boardsReady = (game.phase === "question" && game.current && game.current.stage === "ask") ||
+      (game.phase === "final" && game.final.stage === "question");
+    render();
   }
 
   // Random question: a short scramble across the open tiles, then it opens one.
@@ -1129,7 +1127,7 @@
       }
       case "score-done": scoreDone(); break;
       case "back-board":
-        timerStop(); ui.boardsUp = null;
+        timerStop(); ui.boardsUp = null; ui.boardsReady = false;
         game.phase = "board"; game.current = null; saveGame(); render();
         break;
       case "timer-toggle":
@@ -1163,12 +1161,12 @@
       case "final-question":
         readWagers();
         game.final.stage = "question";
-        ui.boardsUp = null;
+        ui.boardsUp = null; ui.boardsReady = false;
         timerReset(game.settings.finalTimer);
         saveGame(); render();
         if (game.settings.finalTimer) timerStart();
         break;
-      case "final-answer": timerStop(); ui.boardsUp = null; game.final.stage = "answer"; saveGame(); render(); break;
+      case "final-answer": timerStop(); ui.boardsUp = null; ui.boardsReady = false; game.final.stage = "answer"; saveGame(); render(); break;
       case "final-mark": game.final.results[+el.dataset.team] = el.dataset.mark; saveGame(); render(); break;
       case "final-done": finalDone(); break;
       case "copy-review": {
