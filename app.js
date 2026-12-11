@@ -805,6 +805,9 @@
   function makerSummaryHtml() {
     var k = makerCheck(ui.maker);
     var h = "";
+    if (!k.count && k.errors.length === 1 && !k.warnings.length && !k.final) {
+      return '<p class="muted small">Start with the first category name, then its questions.</p>';
+    }
     if (k.count) {
       h += '<p class="msg-ok">So far: ' + k.cats + " categor" + (k.cats === 1 ? "y" : "ies") + ", " + k.count + " question" + (k.count === 1 ? "" : "s") +
         (k.final ? ", plus a Final" : ", no Final yet (optional)") + ".</p>";
