@@ -10,6 +10,7 @@
     sets: "crg.sets",
     game: "crg.game",
     prefs: "crg.prefs",
+    draft: "crg.boardDraft",
   };
   var MAX_TEAMS = 12;
   var MAX_CATEGORIES = 6;
@@ -447,10 +448,12 @@
   function render() {
     var view = ui.view;
     if (view === "edit" && !ui.editor) view = ui.view = "setup";
+    if (view === "make" && !ui.maker) view = ui.view = "setup";
     if (view === "game" && !game) view = ui.view = "setup";
     var html = "";
     if (view === "setup") html = renderSetup();
     else if (view === "edit") html = renderEditor();
+    else if (view === "make") html = renderMaker();
     else if (game.phase === "board") html = renderBoard();
     else if (game.phase === "question") html = renderQuestion();
     else if (game.phase === "final") html = renderFinal();
@@ -520,7 +523,11 @@
         (s.builtin ? "" : '<button class="ghost" data-action="delete-set" data-id="' + esc(s.id) + '">Delete</button>') +
         "</div>";
     });
-    h += "</div></section>";
+    h += "</div>";
+    h += '<div class="row make-row"><button data-action="make-board">Make a board</button>' +
+      '<span class="muted small">' + (hasBoardDraft() ? "Your unfinished board is saved. Click Make a board to finish it."
+        : "Type your own categories, questions and answers into a blank board.") + "</span></div>";
+    h += "</section>";
 
     // Teams
     var names = prefs.teamNames;
@@ -699,6 +706,192 @@
       '<button class="primary" data-action="edit-save" style="font-size:1.15rem">Save changes</button></div>';
     h += "</div>";
     return h;
+  }
+
+  // ----- Make a board -----
+  // A blank grid to type a new board into. The unfinished board is kept in
+  // localStorage as you type, so a refresh or the bell doesn't lose it.
+  function blankBoard() {
+    var cells = [];
+    for (var c = 0; c < MAX_CATEGORIES; c++) {
+      cells.push([]);
+      for (var r = 0; r < MAX_ROWS; r++) cells[c].push({ q: "", a: "" });
+    }
+    var catNames = [], values = [];
+    for (var i = 0; i < MAX_CATEGORIES; i++) catNames.push("");
+    for (var j = 0; j < MAX_ROWS; j++) values.push(String((j + 1) * 100));
+    return { name: "", cats: 5, rows: 5, catNames: catNames, values: values, cells: cells, final: { category: "", q: "", a: "" } };
+  }
+  function hasBoardDraft() { return !!load(KEYS.draft, null); }
+  function openMaker() {
+    var d = load(KEYS.draft, null);
+    ui.maker = d && d.cells ? Object.assign(blankBoard(), d) : blankBoard();
+    ui.view = "make";
+    render();
+    window.scrollTo(0, 0);
+  }
+  function saveDraft() { if (ui.maker) save(KEYS.draft, ui.maker); }
+  function closeMaker() {
+    ui.maker = null;
+    ui.view = "setup";
+    render();
+  }
+
+  function cellFilled(cell) { return !!(cell && (cell.q.trim() || cell.a.trim())); }
+  function colFilled(m, c) {
+    for (var r = 0; r < m.rows; r++) if (cellFilled(m.cells[c][r])) return true;
+    return false;
+  }
+
+  // The board as spreadsheet rows: Category, Value, Question, Answer, Image.
+  function makerRows(m) {
+    var rows = [];
+    for (var c = 0; c < m.cats; c++) {
+      for (var r = 0; r < m.rows; r++) {
+        var cell = m.cells[c][r];
+        if (cellFilled(cell)) rows.push([m.catNames[c].trim(), String(m.values[r]).trim(), cell.q.trim(), cell.a.trim(), ""]);
+      }
+    }
+    var f = m.final;
+    if (f.q.trim() || f.a.trim()) rows.push([f.category.trim() || "Final", "FINAL", f.q.trim(), f.a.trim(), ""]);
+    return rows;
+  }
+
+  function makerCheck(m) {
+    var out = { errors: [], warnings: [], cats: 0, count: 0, final: false };
+    var seen = {};
+    for (var c = 0; c < m.cats; c++) {
+      var name = m.catNames[c].trim();
+      var used = colFilled(m, c);
+      if (!used) continue;
+      out.cats++;
+      if (!name) { out.errors.push("Column " + (c + 1) + " needs a category name."); continue; }
+      var key = name.toLowerCase();
+      if (seen[key]) out.errors.push('Two columns are called "' + name + '". Give each category its own name.');
+      seen[key] = true;
+      for (var r = 0; r < m.rows; r++) {
+        var cell = m.cells[c][r];
+        if (!cellFilled(cell)) continue;
+        var where = '"' + name + '" for ' + (String(m.values[r]).trim() || "row " + (r + 1));
+        if (!cell.q.trim()) out.errors.push(where + " has an answer but no question.");
+        else {
+          out.count++;
+          if (!cell.a.trim()) out.warnings.push(where + " has no answer yet.");
+        }
+      }
+    }
+    for (var r2 = 0; r2 < m.rows; r2++) {
+      var rowUsed = false;
+      for (var c2 = 0; c2 < m.cats; c2++) if (cellFilled(m.cells[c2][r2])) rowUsed = true;
+      if (rowUsed && isNaN(parseInt(String(m.values[r2]).replace(/[^0-9-]/g, ""), 10))) {
+        out.errors.push("Row " + (r2 + 1) + " needs a points value, like " + (r2 + 1) * 100 + ".");
+      }
+    }
+    var f = m.final;
+    if (f.q.trim() || f.a.trim()) {
+      out.final = true;
+      if (!f.q.trim()) out.errors.push("The Final has an answer but no question.");
+      else if (!f.a.trim()) out.warnings.push("The Final has no answer yet.");
+    }
+    var hidden = 0;
+    for (var hc = 0; hc < MAX_CATEGORIES; hc++) {
+      for (var hr = 0; hr < MAX_ROWS; hr++) if ((hc >= m.cats || hr >= m.rows) && cellFilled(m.cells[hc][hr])) hidden++;
+    }
+    if (hidden) out.warnings.push(hidden + " typed question" + (hidden === 1 ? " is" : "s are") + " hidden because the board is smaller now. Make the board bigger again to keep " + (hidden === 1 ? "it" : "them") + ".");
+    if (!out.count && !out.errors.length) out.errors.push("Type at least one question to make a board.");
+    return out;
+  }
+
+  function makerSummaryHtml() {
+    var k = makerCheck(ui.maker);
+    var h = "";
+    if (!k.count && k.errors.length === 1 && !k.warnings.length && !k.final) {
+      return '<p class="muted small">Start with the first category name, then its questions.</p>';
+    }
+    if (k.count) {
+      h += '<p class="msg-ok">So far: ' + k.cats + " categor" + (k.cats === 1 ? "y" : "ies") + ", " + k.count + " question" + (k.count === 1 ? "" : "s") +
+        (k.final ? ", plus a Final" : ", no Final yet (optional)") + ".</p>";
+    }
+    var list = k.errors.map(function (e) { return '<p class="msg-err">' + esc(e) + "</p>"; })
+      .concat(k.warnings.map(function (w) { return '<p class="msg-warn">' + esc(w) + "</p>"; }));
+    if (list.length > 6) list = list.slice(0, 6).concat(['<p class="muted small">and ' + (list.length - 6) + " more.</p>"]);
+    return h + list.join("");
+  }
+  function paintMakerSummary() {
+    var el = $("#make-msgs");
+    if (el && ui.maker) el.innerHTML = makerSummaryHtml();
+  }
+
+  function renderMaker() {
+    var m = ui.maker;
+    var h = '<div class="setup editor maker">';
+    h += "<h1>Make a board</h1>";
+    h += '<p class="muted">Type a category at the top of each column, then a question and its answer in each box. Leave a box empty to leave that space blank on the board. ' +
+      "Your board is kept on this computer as you type, so you can leave and come back to finish it.</p>";
+    h += '<div class="row edit-top">' +
+      '<div class="field"><label for="mk-name">Set name</label><input type="text" id="mk-name" data-mk="name" value="' + esc(m.name) + '" placeholder="e.g. Fractions review"></div>' +
+      '<div class="field mk-size"><label for="mk-cats">Categories</label><select id="mk-cats" data-mk-size="cats">' + sizeOptions(MAX_CATEGORIES, m.cats) + "</select></div>" +
+      '<div class="field mk-size"><label for="mk-rows">Questions per category</label><select id="mk-rows" data-mk-size="rows">' + sizeOptions(MAX_ROWS, m.rows) + "</select></div>" +
+      "</div>";
+    h += '<div id="make-msgs">' + makerSummaryHtml() + "</div>";
+
+    // Built in DOM order column by column, so Tab goes down a category; CSS grid places the boxes.
+    h += '<div class="mk-scroll"><div class="mk-grid" style="grid-template-columns:5.5em repeat(' + m.cats + ', minmax(190px, 1fr))">';
+    h += '<div class="mk-corner" style="grid-column:1;grid-row:1">Points</div>';
+    for (var r = 0; r < m.rows; r++) {
+      h += '<input type="text" class="mk-val" style="grid-column:1;grid-row:' + (r + 2) + '" data-mk="val" data-r="' + r + '" value="' + esc(m.values[r]) + '" aria-label="Points for row ' + (r + 1) + '">';
+    }
+    for (var c = 0; c < m.cats; c++) {
+      h += '<input type="text" class="mk-cat" style="grid-column:' + (c + 2) + ';grid-row:1" data-mk="cat" data-c="' + c + '" value="' + esc(m.catNames[c]) + '" placeholder="Category ' + (c + 1) + '" aria-label="Category ' + (c + 1) + ' name"' + (c === 0 && !m.catNames[0] ? " data-autofocus" : "") + ">";
+      for (var r2 = 0; r2 < m.rows; r2++) {
+        var cell = m.cells[c][r2];
+        var lbl = "Category " + (c + 1) + ", row " + (r2 + 1);
+        h += '<div class="mk-cell" style="grid-column:' + (c + 2) + ";grid-row:" + (r2 + 2) + '">' +
+          '<textarea rows="3" data-mk="q" data-c="' + c + '" data-r="' + r2 + '" placeholder="Question" aria-label="' + lbl + ' question">' + esc(cell.q) + "</textarea>" +
+          '<input type="text" data-mk="a" data-c="' + c + '" data-r="' + r2 + '" placeholder="Answer" aria-label="' + lbl + ' answer" value="' + esc(cell.a) + '">' +
+          "</div>";
+      }
+    }
+    h += "</div></div>";
+
+    h += '<section class="card"><h2>Final question <span class="muted small">(optional)</span></h2>' +
+      '<p class="muted small">Teams see the Final category first and wager, then the question. Leave it blank and the game ends after the board.</p>' +
+      '<div class="field"><label for="mk-fcat">Final category</label><input type="text" id="mk-fcat" data-mk="fcat" value="' + esc(m.final.category) + '" placeholder="e.g. Equivalent fractions"></div>' +
+      '<div class="field"><label for="mk-fq">Final question</label><textarea id="mk-fq" rows="2" data-mk="fq" placeholder="Question">' + esc(m.final.q) + "</textarea></div>" +
+      '<div class="field"><label for="mk-fa">Final answer</label><input type="text" id="mk-fa" data-mk="fa" value="' + esc(m.final.a) + '" placeholder="Answer"></div>' +
+      "</section>";
+
+    h += '<div class="edit-bar row"><button class="ghost" data-action="mk-back">Back</button>' +
+      '<button class="ghost" data-action="mk-clear">Start over</button>' +
+      '<button class="ghost" data-action="mk-download">Download CSV</button><span class="spacer"></span>' +
+      '<button data-action="mk-save">Save set</button>' +
+      '<button class="primary" data-action="mk-play" style="font-size:1.15rem">Save and play</button></div>';
+    h += "</div>";
+    return h;
+  }
+  function sizeOptions(max, cur) {
+    var o = "";
+    for (var n = 1; n <= max; n++) o += '<option value="' + n + '"' + (n === cur ? " selected" : "") + ">" + n + "</option>";
+    return o;
+  }
+
+  // Saves the board as a question set. Returns the set, or null if it has problems.
+  function saveMaker() {
+    var m = ui.maker;
+    var k = makerCheck(m);
+    if (k.errors.length) {
+      paintMakerSummary();
+      toast("Fix this first: " + k.errors[0]);
+      return null;
+    }
+    var set = { id: uid(), name: m.name.trim() || "My board " + new Date().toLocaleDateString(), csv: rowsToCsv(makerRows(m)), saved: Date.now() };
+    storeSet(set);
+    prefs.setId = set.id;
+    savePrefs();
+    remove(KEYS.draft);
+    ui.maker = null;
+    ui.view = "setup";
+    return set;
   }
 
   // Copies fixed wording into the game in progress, as long as the board's shape is unchanged.
@@ -1367,6 +1560,34 @@
         download((ui.editor.name.trim() || "question-set").replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") + ".csv", rowsToCsv(ui.editor.rows));
         break;
       case "edit-save": saveEditor(); break;
+      case "make-board": openMaker(); break;
+      case "mk-back":
+        saveDraft();
+        closeMaker();
+        if (hasBoardDraft()) toast("Your board is kept. Click Make a board to finish it.");
+        break;
+      case "mk-clear":
+        confirmBox("Start over?", "This clears every box on this board.", "Clear the board", function () {
+          ui.maker = blankBoard();
+          remove(KEYS.draft);
+          render();
+        });
+        break;
+      case "mk-download":
+        download((ui.maker.name.trim() || "my-board").replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") + ".csv", rowsToCsv(makerRows(ui.maker)));
+        break;
+      case "mk-save": {
+        var ms = saveMaker();
+        if (ms) { render(); window.scrollTo(0, 0); toast('Saved "' + ms.name + '". It is selected, ready to play.'); }
+        break;
+      }
+      case "mk-play": {
+        var mp = saveMaker();
+        if (!mp) break;
+        if (game && game.phase !== "end") confirmBox("Start a new game?", 'Your board "' + mp.name + '" is saved. Starting it replaces the game in progress.', "Start new game", startGame);
+        else startGame();
+        break;
+      }
       case "edit-q": {
         var et = editTarget();
         if (!et) return;
@@ -1481,6 +1702,20 @@
       ui.editTimer = setTimeout(paintEditorSummary, 400);
       return;
     }
+    if (el.dataset.mk && ui.maker) {
+      var m = ui.maker, mk = el.dataset.mk, c = +el.dataset.c, r = +el.dataset.r;
+      if (mk === "name") m.name = el.value;
+      else if (mk === "cat") m.catNames[c] = el.value;
+      else if (mk === "val") m.values[r] = el.value;
+      else if (mk === "q") m.cells[c][r].q = el.value;
+      else if (mk === "a") m.cells[c][r].a = el.value;
+      else if (mk === "fcat") m.final.category = el.value;
+      else if (mk === "fq") m.final.q = el.value;
+      else if (mk === "fa") m.final.a = el.value;
+      clearTimeout(ui.makeTimer);
+      ui.makeTimer = setTimeout(function () { saveDraft(); paintMakerSummary(); }, 300);
+      return;
+    }
     if (el.dataset.eq && ui.modal && ui.modal.type === "edit-q") { ui.modal[el.dataset.eq] = el.value; return; }
     if (a === "edit-name" && ui.editor) { ui.editor.name = el.value; ui.editor.dirty = true; return; }
     if (a === "edit-find" && ui.editor) { ui.editor.find = el.value; applyFind(); return; }
@@ -1508,6 +1743,12 @@
   app.addEventListener("change", function (e) {
     var el = e.target;
     var a = el.dataset.action;
+    if (el.dataset.mkSize && ui.maker) {
+      ui.maker[el.dataset.mkSize] = +el.value;
+      saveDraft();
+      render();
+      return;
+    }
     if (a === "team-count") {
       var n = +el.value;
       var names = prefs.teamNames.slice(0, n);
@@ -1587,6 +1828,7 @@
   // Don't lose unsaved edits to a question set on refresh or close.
   window.addEventListener("beforeunload", function (e) {
     if (ui.view === "edit" && ui.editor && ui.editor.dirty) { e.preventDefault(); e.returnValue = ""; }
+    if (ui.view === "make") saveDraft();
   });
 
   // If a saved game exists, the setup screen offers to resume it.

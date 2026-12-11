@@ -472,3 +472,24 @@ textarea.import-box {
   .edit-row > textarea, .edit-row > input[data-edit-col="4"] { grid-column: 2 / -1; }
   .edit-row > .edit-del { grid-column: 4; grid-row: 1; }
 }
+
+/* ---------- Make a board ---------- */
+.make-row { margin-top: 14px; }
+.make-row button { font-weight: bold; }
+.mk-size { flex: 0 0 auto !important; min-width: 0 !important; }
+.mk-scroll { overflow-x: auto; margin-top: 12px; padding-bottom: 6px; }
+.mk-grid { display: grid; gap: 8px; align-items: stretch; }
+.mk-corner { color: var(--muted); font-weight: bold; font-size: 0.9rem; align-self: end; padding-bottom: 0.6em; }
+.mk-grid input, .mk-grid textarea { width: 100%; min-width: 0; }
+.mk-cat { font-weight: bold; text-align: center; border: 2px solid var(--gold) !important; }
+.mk-val { text-align: center; color: var(--gold); font-weight: bold; align-self: start; }
+.mk-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: var(--tile);
+  border-radius: var(--radius);
+  padding: 6px;
+}
+.mk-cell textarea { resize: vertical; line-height: 1.3; }
+.mk-cell input { font-size: 0.95rem; }
