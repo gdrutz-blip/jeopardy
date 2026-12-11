@@ -11,6 +11,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 SETS = ROOT / "sets"
 NAMES = {
     "grade8-cells-review": "Grade 8 Cells: Unit Review",
+    "grade8-water-systems-review": "Grade 8 Water Systems: Unit Review",
 }
 
 out = []
