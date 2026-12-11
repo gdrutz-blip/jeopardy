@@ -106,14 +106,13 @@
       .filter(function (r) { return r.some(function (f) { return f !== ""; }); });
   }
 
-  // Turns spreadsheet rows into a board. Columns: Category, Value, Question, Answer, Image.
-  function buildSet(text) {
+  var EDIT_COLS = ["Category", "Value", "Question", "Answer", "Image"];
+
+  // Spreadsheet text as rows of exactly [Category, Value, Question, Answer, Image],
+  // whatever order the columns were in. The header row is left out.
+  function normalizeRows(text) {
     var rows = parseDelimited(text);
-    var result = { categories: [], final: null, errors: [], warnings: [], spares: 0, count: 0 };
-    if (!rows.length) {
-      result.errors.push("Nothing to import yet. Paste rows from your spreadsheet.");
-      return result;
-    }
+    if (!rows.length) return { rows: [], hasHeader: false };
     var col = { category: 0, value: 1, question: 2, answer: 3, image: 4 };
     var head = rows[0].map(function (h) { return h.toLowerCase(); });
     var hasHeader = head.some(function (h) { return /categor/.test(h); }) &&
@@ -132,22 +131,51 @@
       };
       rows = rows.slice(1);
     }
+    return {
+      hasHeader: hasHeader,
+      rows: rows.map(function (r) {
+        var cell = function (i) { return i >= 0 && i < r.length ? r[i] : ""; };
+        return [cell(col.category), cell(col.value), cell(col.question), cell(col.answer), cell(col.image)];
+      }),
+    };
+  }
+
+  // Rows from normalizeRows (or the editor) back to a CSV with the standard header.
+  function rowsToCsv(rows) {
+    return toCsv([EDIT_COLS].concat(rows.filter(function (r) {
+      return r.some(function (f) { return String(f).trim() !== ""; });
+    })));
+  }
+
+  // Turns spreadsheet rows into a board. Columns: Category, Value, Question, Answer, Image.
+  // Each question keeps "row", its place in normalizeRows(text).rows, so edits can find it.
+  function buildSet(text) {
+    var norm = normalizeRows(text);
+    return buildFromRows(norm.rows, norm.hasHeader ? 2 : 1);
+  }
+  // firstLine: the row number to show in messages for rows[0].
+  function buildFromRows(rows, firstLine) {
+    var result = { categories: [], final: null, errors: [], warnings: [], spares: 0, count: 0 };
+    if (!rows.length) {
+      result.errors.push("Nothing to import yet. Paste rows from your spreadsheet.");
+      return result;
+    }
     var byName = {};
     rows.forEach(function (r, idx) {
-      var cell = function (i) { return i >= 0 && i < r.length ? r[i] : ""; };
-      var cat = cell(col.category);
-      var rawVal = cell(col.value);
-      var q = cell(col.question);
-      var a = cell(col.answer);
-      var img = cell(col.image);
-      var line = idx + (hasHeader ? 2 : 1);
+      var cell = function (i) { return String(r[i] == null ? "" : r[i]).trim(); };
+      var cat = cell(0);
+      var rawVal = cell(1);
+      var q = cell(2);
+      var a = cell(3);
+      var img = cell(4);
+      var line = idx + firstLine;
       if (!q && !a) return;
       if (/^spare/i.test(rawVal)) { result.spares++; return; }
       if (!q) { result.errors.push("Row " + line + " has an answer but no question."); return; }
       if (!a) result.warnings.push("Row " + line + " has no answer.");
       if (/^final/i.test(rawVal)) {
         if (result.final) result.warnings.push("More than one FINAL row. Using the first one.");
-        else result.final = { category: cat || "Final", q: q, a: a, img: img };
+        else result.final = { category: cat || "Final", q: q, a: a, img: img, row: idx };
         return;
       }
       if (!cat) { result.errors.push("Row " + line + " has no category."); return; }
@@ -157,7 +185,7 @@
         result.categories.push(byName[key]);
       }
       var num = parseInt(String(rawVal).replace(/[^0-9-]/g, ""), 10);
-      byName[key].questions.push({ value: isNaN(num) ? null : num, q: q, a: a, img: img });
+      byName[key].questions.push({ value: isNaN(num) ? null : num, q: q, a: a, img: img, row: idx });
     });
     if (result.categories.length > MAX_CATEGORIES) {
       result.warnings.push("Only the first " + MAX_CATEGORIES + " categories fit on the board. Extra categories were left out.");
@@ -292,7 +320,7 @@
         return {
           name: c.name,
           questions: c.questions.map(function (q) {
-            return { value: q.value, q: q.q, a: q.a, img: q.img || "", played: false, results: null };
+            return { value: q.value, q: q.q, a: q.a, img: q.img || "", row: q.row, played: false, results: null };
           }),
         };
       }),
@@ -418,15 +446,17 @@
 
   function render() {
     var view = ui.view;
-    if (view !== "setup" && !game) view = ui.view = "setup";
+    if (view === "edit" && !ui.editor) view = ui.view = "setup";
+    if (view === "game" && !game) view = ui.view = "setup";
     var html = "";
     if (view === "setup") html = renderSetup();
+    else if (view === "edit") html = renderEditor();
     else if (game.phase === "board") html = renderBoard();
     else if (game.phase === "question") html = renderQuestion();
     else if (game.phase === "final") html = renderFinal();
     else if (game.phase === "end") html = renderEnd();
     if (ui.modal) html += renderModal();
-    app.className = view === "setup" || game.phase === "end" ? "" : "game-view";
+    app.className = view !== "game" || game.phase === "end" ? "" : "game-view";
     app.innerHTML = html;
     var focusEl = app.querySelector("[data-autofocus]");
     if (focusEl) focusEl.focus();
@@ -484,6 +514,7 @@
         '<input type="radio" name="set" id="set-' + esc(s.id) + '" data-action="pick-set" data-id="' + esc(s.id) + '"' + (sel ? " checked" : "") + ">" +
         '<label class="name" for="set-' + esc(s.id) + '">' + esc(s.name) + "</label>" +
         '<span class="muted small">' + info.categories.length + " categories, " + info.count + " questions" + (info.final ? " + Final" : "") + (s.builtin ? " · built in" : "") + "</span>" +
+        '<button class="ghost" data-action="edit-set" data-id="' + esc(s.id) + '">' + (s.builtin ? "Copy and edit" : "Edit") + "</button>" +
         (s.sheetUrl ? '<button class="ghost" data-action="refresh-set" data-id="' + esc(s.id) + '">Reload from sheet</button>' : "") +
         '<button class="ghost" data-action="export-set" data-id="' + esc(s.id) + '">Download CSV</button>' +
         (s.builtin ? "" : '<button class="ghost" data-action="delete-set" data-id="' + esc(s.id) + '">Delete</button>') +
@@ -570,10 +601,188 @@
       if (p.final) h += '<p><strong>Final (' + esc(p.final.category) + "):</strong> " + esc(p.final.q) + ' <span class="muted">' + esc(p.final.a) + "</span></p>";
       if (!p.errors.length) {
         h += '<div class="row"><input type="text" placeholder="Name this set, e.g. Cells review" data-action="import-name" value="' + esc(ui.importName) + '" style="flex:1;min-width:220px">' +
+          '<button class="ghost" data-action="edit-preview">Edit questions</button>' +
           '<button class="primary" data-action="save-set">Save set</button></div>';
       }
     }
+    if (p.errors.length && normalizeRows(p.raw).rows.length) {
+      h += '<div class="row"><span class="muted small">Fix these right here instead of in your spreadsheet:</span>' +
+        '<button data-action="edit-preview">Edit questions</button></div>';
+    }
     return h + "</div>";
+  }
+
+  // ----- Question editor -----
+  // Opens a set's rows for editing. opts: {setId, builtin, fromPreview, name, csv, sheetUrl}.
+  function openEditor(opts) {
+    ui.editor = {
+      setId: opts.setId || null,
+      builtin: !!opts.builtin,
+      fromPreview: !!opts.fromPreview,
+      name: opts.name || "",
+      sheetUrl: opts.sheetUrl || "",
+      rows: normalizeRows(opts.csv).rows,
+      find: "",
+      dirty: false,
+    };
+    if (!ui.editor.rows.length) ui.editor.rows.push(["", "", "", "", ""]);
+    ui.view = "edit";
+    render();
+    window.scrollTo(0, 0);
+  }
+
+  function closeEditor() {
+    ui.editor = null;
+    ui.view = "setup";
+    render();
+  }
+
+  function editorSummaryHtml() {
+    var b = buildFromRows(ui.editor.rows, 1);
+    var h = "";
+    b.errors.forEach(function (e) { h += '<p class="msg-err">' + esc(e) + "</p>"; });
+    b.warnings.forEach(function (w) { h += '<p class="msg-warn">' + esc(w) + "</p>"; });
+    if (b.categories.length) {
+      h += '<p class="msg-ok">The board has ' + b.categories.length + " categories and " + b.count + " questions" +
+        (b.final ? ", plus a Final" : "") + (b.spares ? ", and " + b.spares + " spares" : "") + ".</p>";
+    }
+    return h;
+  }
+  function paintEditorSummary() {
+    var el = $("#edit-msgs");
+    if (el && ui.editor) el.innerHTML = editorSummaryHtml();
+  }
+
+  function rowMatches(r, find) {
+    if (!find) return true;
+    return r.join(" ").toLowerCase().indexOf(find.toLowerCase()) >= 0;
+  }
+  function applyFind() {
+    var find = ui.editor.find.trim();
+    app.querySelectorAll(".edit-row[data-row]").forEach(function (el) {
+      el.classList.toggle("hidden", !rowMatches(ui.editor.rows[+el.dataset.row], find));
+    });
+  }
+
+  function renderEditor() {
+    var ed = ui.editor;
+    var note = ed.builtin ? "This is a built-in set, so your changes are saved as your own copy."
+      : ed.fromPreview ? "Your changes are saved with the new set. The file you uploaded is not changed."
+      : "Changes are saved in this browser. Use Download CSV to keep a copy of the fixed file.";
+    var h = '<div class="setup editor">';
+    h += "<h1>Edit questions</h1>";
+    h += '<p class="muted">Click any box to fix a typo or change a question. Value is the points (100, 200, ...), or FINAL or SPARE. ' + esc(note) + "</p>";
+    if (ed.sheetUrl) h += '<p class="msg-warn">This set comes from a Google Sheet. "Reload from sheet" replaces edits made here, so fix the sheet too if you reload it later.</p>';
+    h += '<div class="row edit-top">' +
+      '<div class="field"><label for="edit-name">Set name</label><input type="text" id="edit-name" data-action="edit-name" value="' + esc(ed.name) + '" placeholder="e.g. Cells review"></div>' +
+      '<div class="field"><label for="edit-find">Find</label><input type="text" id="edit-find" data-action="edit-find" value="' + esc(ed.find) + '" placeholder="Type a word to find it"></div>' +
+      "</div>";
+    h += '<div id="edit-msgs">' + editorSummaryHtml() + "</div>";
+    h += '<div class="edit-table"><div class="edit-row edit-head" aria-hidden="true"><span>#</span><span>Category</span><span>Value</span><span>Question</span><span>Answer</span><span>Image link</span><span></span></div>';
+    var find = ed.find.trim();
+    ed.rows.forEach(function (r, i) {
+      var n = i + 1;
+      h += '<div class="edit-row' + (rowMatches(r, find) ? "" : " hidden") + '" data-row="' + i + '">' +
+        '<span class="edit-num">' + n + "</span>" +
+        '<input type="text" data-edit-col="0" aria-label="Row ' + n + ' category" placeholder="Category" value="' + esc(r[0]) + '">' +
+        '<input type="text" data-edit-col="1" aria-label="Row ' + n + ' value" placeholder="100" value="' + esc(r[1]) + '">' +
+        '<textarea rows="2" data-edit-col="2" aria-label="Row ' + n + ' question" placeholder="Question">' + esc(r[2]) + "</textarea>" +
+        '<textarea rows="2" data-edit-col="3" aria-label="Row ' + n + ' answer" placeholder="Answer">' + esc(r[3]) + "</textarea>" +
+        '<input type="text" data-edit-col="4" aria-label="Row ' + n + ' image link" placeholder="Optional" value="' + esc(r[4]) + '">' +
+        '<button class="ghost edit-del" data-action="edit-del" data-row="' + i + '" title="Delete this row" aria-label="Delete row ' + n + '">&times;</button>' +
+        "</div>";
+    });
+    h += "</div>";
+    h += '<div class="row" style="margin-top:12px"><button class="ghost" data-action="edit-add">Add a question</button></div>';
+    h += '<div class="edit-bar row"><button class="ghost" data-action="edit-cancel">Cancel</button>' +
+      '<button class="ghost" data-action="edit-download">Download CSV</button><span class="spacer"></span>' +
+      '<button class="primary" data-action="edit-save" style="font-size:1.15rem">Save changes</button></div>';
+    h += "</div>";
+    return h;
+  }
+
+  // Copies fixed wording into the game in progress, as long as the board's shape is unchanged.
+  function applyToGame(set) {
+    var b = buildSet(set.csv);
+    var same = b.categories.length === game.categories.length && !!b.final === !!game.final &&
+      b.categories.every(function (c, ci) {
+        var gqs = game.categories[ci].questions;
+        return c.questions.length === gqs.length && c.questions.every(function (q, qi) { return q.value === gqs[qi].value; });
+      });
+    if (!same) return false;
+    b.categories.forEach(function (c, ci) {
+      var gc = game.categories[ci];
+      gc.name = c.name;
+      c.questions.forEach(function (q, qi) {
+        var gq = gc.questions[qi];
+        gq.q = q.q; gq.a = q.a; gq.img = q.img || ""; gq.row = q.row;
+      });
+    });
+    if (b.final) {
+      game.final.category = b.final.category;
+      game.final.q = b.final.q; game.final.a = b.final.a; game.final.img = b.final.img || ""; game.final.row = b.final.row;
+    }
+    game.setName = set.name;
+    saveGame();
+    return true;
+  }
+
+  function saveEditor() {
+    var ed = ui.editor;
+    var b = buildFromRows(ed.rows, 1);
+    if (b.errors.length) {
+      paintEditorSummary();
+      toast("Fix this first: " + b.errors[0]);
+      return;
+    }
+    var csv = rowsToCsv(ed.rows);
+    var name = ed.name.trim();
+    var existing = ed.setId && !ed.builtin ? findSet(ed.setId) : null;
+    var set;
+    if (existing) {
+      existing.csv = csv;
+      if (name) existing.name = name;
+      existing.saved = Date.now();
+      set = existing;
+    } else {
+      set = { id: uid(), name: name || "Question set " + new Date().toLocaleDateString(), csv: csv, sheetUrl: ed.fromPreview ? ed.sheetUrl : "", saved: Date.now() };
+    }
+    storeSet(set);
+    prefs.setId = set.id;
+    savePrefs();
+    var applied = existing && game && game.phase !== "end" && game.setId === set.id && applyToGame(set);
+    if (ed.fromPreview) {
+      ui.preview = null; ui.importText = ""; ui.importName = ""; ui.importSheet = "";
+      ui.importMsg = { cls: "msg-ok", text: 'Saved "' + set.name + '". It is selected above.' };
+    }
+    closeEditor();
+    toast('Saved "' + set.name + '".' + (applied ? " The game in progress has the fixes too." : ""));
+  }
+
+  // The question on screen during a game (a board question or the Final).
+  function editTarget() {
+    if (!game) return null;
+    if (game.phase === "question" && game.current) return game.categories[game.current.ci].questions[game.current.qi];
+    if (game.phase === "final" && game.final) return game.final;
+    return null;
+  }
+
+  // Saves an in-game fix into the stored question set too. Returns the set, or null if it can't.
+  function saveFixToSet(tq, oldQ, oldA) {
+    var set = findSet(game.setId);
+    if (!set || set.builtin) return null;
+    var rows = normalizeRows(set.csv).rows;
+    var idx = tq.row != null && rows[tq.row] && rows[tq.row][2] === oldQ ? tq.row : -1;
+    if (idx < 0) {
+      for (var i = 0; i < rows.length; i++) if (rows[i][2] === oldQ && rows[i][3] === oldA) { idx = i; break; }
+    }
+    if (idx < 0) return null;
+    rows[idx][2] = tq.q; rows[idx][3] = tq.a; rows[idx][4] = tq.img || "";
+    set.csv = rowsToCsv(rows);
+    set.saved = Date.now();
+    storeSet(set);
+    applyToGame(set); // keeps every question's row number in step with the saved file
+    return set;
   }
 
   // ----- Board -----
@@ -615,6 +824,7 @@
       '<span class="spacer"></span>' +
       (cur.stage === "ask" ? '<span id="timer-slot" class="row">' + timerHtml() + "</span>" +
       '<button class="ghost" data-action="boards-up" title="3, 2, 1 countdown (B)">3, 2, 1, boards up</button>' : "") +
+      '<button class="ghost" data-action="edit-q" title="Fix a typo in this question">Edit</button>' +
       '<button class="ghost" data-action="back-board">Back to board</button></div>';
     if (cur.comeback) {
       h += '<div class="comeback">Comeback question! ' + cur.comeback.map(function (i) { return dot(i) + esc(game.teams[i].name); }).join(", ") +
@@ -659,7 +869,8 @@
     var h = topbar('<span class="picker"><strong>Final</strong></span>');
     h += '<div class="qscreen">';
     h += '<div class="qhead"><span class="qcat">Final: ' + esc(f.category) + '</span><span class="spacer"></span>' +
-      (f.stage === "question" ? '<span id="timer-slot" class="row">' + timerHtml() + "</span>" : "") + "</div>";
+      (f.stage === "question" ? '<span id="timer-slot" class="row">' + timerHtml() + "</span>" : "") +
+      '<button class="ghost" data-action="edit-q" title="Fix a typo in the Final question">Edit</button></div>';
 
     if (f.stage === "category") {
       h += '<div class="qbody"><div class="qtext">The Final category is</div><div class="answer" style="font-size:clamp(2rem,6vw,5rem)">' + esc(f.category) + "</div>" +
@@ -790,6 +1001,15 @@
           '<input type="number" step="100" aria-label="Score" data-adjust-score="' + i + '" value="' + t.score + '"></div>';
       });
       h += '<div class="row"><span class="spacer"></span><button class="ghost" data-action="modal-close">Cancel</button><button class="primary" data-action="adjust-save">Save</button></div>';
+    } else if (m.type === "edit-q") {
+      var eset = findSet(game.setId);
+      var where = !eset ? "This fix applies to this game." : eset.builtin ? "Built-in sets can't be changed, so this fix applies to this game only." : 'The fix is also saved in "' + eset.name + '".';
+      h += "<h2>Edit this question</h2>" +
+        '<div class="field"><label for="eq-q">Question</label><textarea id="eq-q" rows="3" data-eq="q" data-autofocus>' + esc(m.q) + "</textarea></div>" +
+        '<div class="field"><label for="eq-a">Answer</label><textarea id="eq-a" rows="2" data-eq="a">' + esc(m.a) + "</textarea></div>" +
+        '<div class="field"><label for="eq-img">Image link (optional)</label><input type="text" id="eq-img" data-eq="img" value="' + esc(m.img) + '"></div>' +
+        '<p class="muted small">' + esc(where) + "</p>" +
+        '<div class="row"><span class="spacer"></span><button class="ghost" data-action="modal-close">Cancel</button><button class="primary" data-action="edit-q-save">Save</button></div>';
     } else if (m.type === "menu") {
       h += "<h2>Menu</h2><div class=\"set-list\">" +
         '<button class="ghost" data-action="to-setup">Back to setup (game is saved)</button>' +
@@ -1040,7 +1260,8 @@
     if (!el) return;
     var a = el.dataset.action;
     if (a === "modal-close-bg") {
-      if (e.target === el) { ui.modal = null; render(); }
+      // Clicking outside closes a dialog, but not one with typing in it.
+      if (e.target === el && !(ui.modal && ui.modal.type === "edit-q")) { ui.modal = null; render(); }
       return;
     }
     switch (a) {
@@ -1107,6 +1328,66 @@
           savePrefs();
           render();
         });
+        break;
+      }
+      case "edit-set": {
+        var xs = findSet(el.dataset.id);
+        if (xs) openEditor({ setId: xs.id, builtin: xs.builtin, name: xs.builtin ? xs.name + " (my copy)" : xs.name, csv: xs.csv, sheetUrl: xs.sheetUrl });
+        break;
+      }
+      case "edit-preview": {
+        if (!ui.preview) return;
+        var pn = app.querySelector("[data-action=import-name]");
+        if (pn) ui.importName = pn.value;
+        openEditor({ fromPreview: true, name: ui.importName, csv: ui.preview.raw, sheetUrl: ui.preview.sheetUrl });
+        break;
+      }
+      case "edit-add": {
+        ui.editor.rows.push(["", "", "", "", ""]);
+        ui.editor.find = "";
+        ui.editor.dirty = true;
+        render();
+        var last = app.querySelector('.edit-row[data-row="' + (ui.editor.rows.length - 1) + '"] input');
+        if (last) { last.focus(); last.scrollIntoView({ block: "center" }); }
+        break;
+      }
+      case "edit-del": {
+        var ri = +el.dataset.row;
+        var dr = ui.editor.rows[ri];
+        var drop = function () { ui.editor.rows.splice(ri, 1); ui.editor.dirty = true; render(); };
+        if (dr && (dr[2] || dr[3])) confirmBox("Delete this row?", (dr[2] || dr[3]).slice(0, 120), "Delete", drop);
+        else drop();
+        break;
+      }
+      case "edit-cancel":
+        if (ui.editor.dirty) confirmBox("Leave without saving?", "Your changes to these questions will be lost.", "Leave", closeEditor);
+        else closeEditor();
+        break;
+      case "edit-download":
+        download((ui.editor.name.trim() || "question-set").replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") + ".csv", rowsToCsv(ui.editor.rows));
+        break;
+      case "edit-save": saveEditor(); break;
+      case "edit-q": {
+        var et = editTarget();
+        if (!et) return;
+        timerStop(); paintTimer();
+        ui.modal = { type: "edit-q", q: et.q, a: et.a, img: et.img || "" };
+        render();
+        break;
+      }
+      case "edit-q-save": {
+        var tq = editTarget();
+        var md = ui.modal;
+        if (!tq || !md) return;
+        var nq = md.q.trim();
+        if (!nq) { toast("The question can't be blank."); return; }
+        var oldQ = tq.q, oldA = tq.a;
+        tq.q = nq; tq.a = md.a.trim(); tq.img = md.img.trim();
+        var fixedSet = saveFixToSet(tq, oldQ, oldA);
+        ui.modal = null;
+        saveGame();
+        render();
+        toast(fixedSet ? (fixedSet.sheetUrl ? "Fixed and saved. Fix your Google Sheet too, or Reload from sheet will undo it." : 'Fixed, and saved in "' + fixedSet.name + '".') : "Fixed for this game.");
         break;
       }
       case "open-q": if (!ui.scrambling) openQuestion(+el.dataset.ci, +el.dataset.qi); break;
@@ -1192,6 +1473,17 @@
   app.addEventListener("input", function (e) {
     var el = e.target;
     var a = el.dataset.action;
+    if (el.dataset.editCol != null && ui.editor) {
+      var er = el.closest("[data-row]");
+      ui.editor.rows[+er.dataset.row][+el.dataset.editCol] = el.value;
+      ui.editor.dirty = true;
+      clearTimeout(ui.editTimer);
+      ui.editTimer = setTimeout(paintEditorSummary, 400);
+      return;
+    }
+    if (el.dataset.eq && ui.modal && ui.modal.type === "edit-q") { ui.modal[el.dataset.eq] = el.value; return; }
+    if (a === "edit-name" && ui.editor) { ui.editor.name = el.value; ui.editor.dirty = true; return; }
+    if (a === "edit-find" && ui.editor) { ui.editor.find = el.value; applyFind(); return; }
     if (a === "team-name") { prefs.teamNames[+el.dataset.team] = el.value; savePrefs(); }
     else if (a === "import-text") {
       ui.importText = el.value;
@@ -1247,7 +1539,7 @@
       if (e.key === "Escape") { ui.modal = null; render(); }
       return;
     }
-    if (!game || ui.view === "setup") return;
+    if (!game || ui.view !== "game") return;
     if (typing) {
       if (e.key === "Enter" && game.phase === "final" && game.final.stage === "wager") {
         e.preventDefault();
@@ -1290,6 +1582,11 @@
         }
       }
     }
+  });
+
+  // Don't lose unsaved edits to a question set on refresh or close.
+  window.addEventListener("beforeunload", function (e) {
+    if (ui.view === "edit" && ui.editor && ui.editor.dirty) { e.preventDefault(); e.returnValue = ""; }
   });
 
   // If a saved game exists, the setup screen offers to resume it.
