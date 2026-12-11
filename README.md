@@ -13,6 +13,7 @@ A free, Jeopardy-style review game for whole-class review on a projector. One bo
 - **Everyone right / Everyone wrong** buttons (A key for everyone right) alongside per-team number keys.
 - **Team colours** chosen at setup, and a **podium** with confetti at the end.
 - Optional **Comeback question**: once, about halfway through, the last-place team scores double if right.
+- **Make a board**: type your own categories, questions and answers into a blank board, then save it and play, or download it as a CSV to reuse. An unfinished board is kept on the computer until you save it.
 - **Edit questions in the game**: fix a typo or change any question, answer, value or category right on the site, then download the corrected CSV. Built-in sets are saved as your own copy. During a game, the Edit button on a question fixes it on the spot.
 - **Pictures**: put an image link in the Image column. Google Drive share links work if the file is shared as "Anyone with the link".
 - Optional class-end clock with a reminder to go to Final, score adjustments and Undo.
@@ -30,6 +31,8 @@ Use a spreadsheet with these columns:
 | Osmosis in Action | FINAL | The Final question | ... | |
 
 Load it on the setup screen by pasting rows from Google Sheets, uploading a CSV file, or giving a Google Sheet link (shared as "Anyone with the link can view").
+
+No spreadsheet? Click **Make a board** on the setup screen. Pick how many categories and questions, type them into the grid (plus an optional Final), then click **Save and play**. **Download CSV** gives you the same file format to keep or share.
 
 To change a set after loading it, click **Edit** next to it on the setup screen (or **Edit questions** under the preview before saving). Click **Download CSV** to get the fixed file back.
 
