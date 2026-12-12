@@ -12,6 +12,7 @@ SETS = ROOT / "sets"
 NAMES = {
     "grade8-cells-review": "Grade 8 Cells: Unit Review",
     "grade8-water-systems-review": "Grade 8 Water Systems: Unit Review",
+    "grade8-systems-in-action-review": "Grade 8 Systems in Action: Unit Review",
 }
 
 out = []
