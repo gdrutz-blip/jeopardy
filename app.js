@@ -395,10 +395,23 @@
     timer.handle = null;
   }
   function timerHtml() {
-    if (!timer.seconds) return "";
+    var more = '<button class="ghost" data-action="timer-add" title="Add 15 seconds (+ key)">+15 s</button>';
+    if (!timer.seconds) return more;
     var cls = timer.left === 0 ? "timer done" : timer.left <= 5 && timer.running ? "timer low" : "timer";
     return '<span class="' + cls + '" id="timer">' + (timer.left === 0 ? "Time!" : timer.left) + "</span>" +
-      '<button class="ghost" data-action="timer-toggle">' + (timer.running ? "Pause" : timer.left === timer.seconds ? "Start timer" : timer.left === 0 ? "Restart" : "Resume") + "</button>";
+      '<button class="ghost" data-action="timer-toggle">' + (timer.running ? "Pause" : timer.left === timer.seconds ? "Start timer" : timer.left === 0 ? "Restart" : "Resume") + "</button>" + more;
+  }
+  // More writing time once a question has started. Stops a "3, 2, 1" countdown that's under way.
+  // If time was already up (or boards were being called), it gives 15 seconds from now.
+  function timerAdd(seconds) {
+    var timeWasUp = ui.countingDown || ui.boardsReady || timer.left <= 0;
+    var wasPaused = !timeWasUp && !timer.running && timer.left < timer.seconds;
+    boardsUpCancel();
+    ui.boardsReady = false;
+    if (!timer.seconds) timer.seconds = seconds;
+    timer.left = timeWasUp ? seconds : timer.left + seconds;
+    render();
+    if (!wasPaused) timerStart();
   }
   function paintTimer() {
     var el = $("#timer-slot");
@@ -519,6 +532,7 @@
         '<span class="muted small">' + info.categories.length + " categories, " + info.count + " questions" + (info.final ? " + Final" : "") + (s.builtin ? " · built in" : "") + "</span>" +
         '<button class="ghost" data-action="edit-set" data-id="' + esc(s.id) + '">' + (s.builtin ? "Copy and edit" : "Edit") + "</button>" +
         (s.sheetUrl ? '<button class="ghost" data-action="refresh-set" data-id="' + esc(s.id) + '">Reload from sheet</button>' : "") +
+        '<button class="ghost" data-action="answer-sheet" data-id="' + esc(s.id) + '" title="Print every question and answer for yourself">Answer sheet</button>' +
         '<button class="ghost" data-action="export-set" data-id="' + esc(s.id) + '">Download CSV</button>' +
         (s.builtin ? "" : '<button class="ghost" data-action="delete-set" data-id="' + esc(s.id) + '">Delete</button>') +
         "</div>";
@@ -585,7 +599,7 @@
     if (ui.preview) h += previewHtml(ui.preview);
     h += "</section>";
 
-    h += '<p class="muted small" style="margin-top:24px">Keys during a game: <strong>Space</strong> reveal answer · <strong>1–9, 0</strong> mark a team (Right, Wrong, Pass) · <strong>A</strong> everyone right · <strong>Enter</strong> done · <strong>R</strong> random question · <strong>B</strong> boards up countdown · <strong>T</strong> timer · <strong>Esc</strong> back to board · <strong>F</strong> full screen.</p>';
+    h += '<p class="muted small" style="margin-top:24px">Keys during a game: <strong>Space</strong> moves the game on (random question, reveal answer, then done once teams are marked) · <strong>1–9, 0</strong> mark a team (Right, Wrong, Pass) · <strong>A</strong> everyone right · <strong>Enter</strong> done · <strong>R</strong> random question · <strong>B</strong> boards up countdown · <strong>T</strong> timer · <strong>+</strong> add 15 seconds · <strong>Esc</strong> back to board · <strong>F</strong> full screen.</p>';
     h += "</div>";
     return h;
   }
@@ -987,7 +1001,7 @@
     var h = topbar(
       (picker ? '<span class="picker">Picking: <strong>' + esc(picker.name) + "</strong></span>" : "") +
       '<button class="ghost" data-action="undo"' + (game.history.length ? "" : " disabled") + ">Undo</button>" +
-      (left ? '<button data-action="random-q" title="Pick a random question (R)">Random question</button>' : "") +
+      (left ? '<button data-action="random-q" title="Pick a random question (Space or R)">Random question <span class="kbd">Space</span></button>' : "") +
       (game.final
         ? '<button class="primary" data-action="go-final">Go to Final' + (left ? " (" + left + " left)" : "") + "</button>"
         : '<button class="primary" data-action="end-game">End game</button>')
@@ -1032,7 +1046,7 @@
     }
     h += "</div>";
     if (cur.stage === "ask") {
-      h += '<div class="row">' + (ui.boardsReady ? '<span class="ready-note">Boards up! Check that every board is up.</span>' : "") + '<span class="spacer"></span><button class="primary" data-action="show-answer" data-autofocus style="font-size:1.3rem">Reveal answer</button></div>';
+      h += '<div class="row">' + (ui.boardsReady ? '<span class="ready-note">Boards up! Check that every board is up.</span>' : "") + '<span class="spacer"></span><button class="primary" data-action="show-answer" data-autofocus style="font-size:1.3rem">Reveal answer <span class="kbd">Space</span></button></div>';
     } else {
       h += '<div class="scoring"><div class="row"><h3>Mark each team that held up a board</h3><span class="spacer"></span>' +
         '<button class="ghost" data-action="mark-all" data-mark="R" title="Key A">Everyone right</button>' +
@@ -1048,7 +1062,7 @@
           '<button data-action="mark" data-team="' + i + '" data-mark="P" aria-pressed="' + (m === "P") + '">Pass</button></div>';
       });
       h += '</div><div class="row" style="margin-top:12px"><span class="spacer"></span>' +
-        '<button class="primary" data-action="score-done" data-autofocus style="font-size:1.3rem">Done: update scores</button></div></div>';
+        '<button class="primary" data-action="score-done" data-autofocus style="font-size:1.3rem">Done: update scores <span class="kbd">Space</span></button></div></div>';
     }
     h += "</div>";
     return h;
@@ -1258,7 +1272,7 @@
 
   function showAnswer() {
     timerStop();
-    ui.boardsUp = null; ui.boardsReady = false;
+    boardsUpCancel(); ui.boardsReady = false;
     game.current.stage = "answer";
     saveGame();
     render();
@@ -1372,6 +1386,10 @@
     render();
   }
 
+  // One full second per number, like saying "3, 2, 1" out loud, then "Boards up!" stays for 1.5 seconds.
+  var COUNT_STEP_MS = 1000;
+  var BOARDS_UP_HOLD_MS = 1500;
+  var countdownHandle = null;
   function boardsUpCountdown() {
     timerStop();
     var steps = ["3", "2", "1", "Boards up!"];
@@ -1381,16 +1399,23 @@
       beep(i < 3 ? 600 : 900, i < 3 ? 120 : 400);
       render();
       i++;
-      if (i < steps.length) setTimeout(next, 800);
-      else setTimeout(revealAfterBoardsUp, 1200);
+      if (i < steps.length) countdownHandle = setTimeout(next, COUNT_STEP_MS);
+      else countdownHandle = setTimeout(revealAfterBoardsUp, BOARDS_UP_HOLD_MS);
     }
     if (ui.countingDown) return;
     ui.countingDown = true;
     next();
   }
+  function boardsUpCancel() {
+    clearTimeout(countdownHandle);
+    countdownHandle = null;
+    ui.countingDown = false;
+    ui.boardsUp = null;
+  }
 
   // Countdown finished: boards are up. Keep the question on screen until the teacher reveals the answer.
   function revealAfterBoardsUp() {
+    countdownHandle = null;
     ui.countingDown = false;
     ui.boardsUp = null;
     // The answer waits for the teacher, so every board can be checked first.
@@ -1435,6 +1460,55 @@
     ui.preview && (ui.preview.raw = text);
     ui.preview && (ui.preview.sheetUrl = sheetUrl || "");
     ui.importMsg = null;
+  }
+
+  // Teacher answer sheet: every question and answer in the set, to print before class.
+  function answerSheetHtml(set) {
+    var b = buildSet(set.csv);
+    var rows = normalizeRows(set.csv).rows;
+    var spares = rows.filter(function (r) { return /^spare/i.test(String(r[1] || "").trim()) && (String(r[2] || "").trim() || String(r[3] || "").trim()); });
+    var pic = function (img) { return img ? ' <span class="pic">(picture)</span>' : ""; };
+    var h = '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Answer sheet: ' + esc(set.name) + "</title><style>" +
+      "body{font-family:Arial,Helvetica,sans-serif;color:#000;margin:24px;font-size:11pt}" +
+      "h1{font-size:16pt;margin:0 0 2px}p.sub{margin:0 0 12px;color:#444;font-size:9.5pt}" +
+      "h2{font-size:12pt;margin:14px 0 4px;padding:3px 6px;background:#e8ecf5;border-left:5px solid #102a6b}" +
+      "table{width:100%;border-collapse:collapse;page-break-inside:auto}tr{page-break-inside:avoid}" +
+      "td{border-bottom:1px solid #bbb;padding:4px 6px;vertical-align:top}" +
+      "td.v{width:3.2em;font-weight:bold;white-space:nowrap}td.a{width:32%;font-weight:bold}" +
+      ".pic{color:#555;font-weight:normal;font-size:9pt}.tick{width:1.6em}" +
+      ".bar{margin-bottom:14px}.bar button{font-size:12pt;padding:6px 14px;margin-right:8px}" +
+      "@media print{.bar{display:none}body{margin:0}}" +
+      "</style></head><body>" +
+      '<div class="bar"><button onclick="window.print()">Print</button><button onclick="window.close()">Close</button></div>' +
+      "<h1>Answer sheet: " + esc(set.name) + "</h1>" +
+      '<p class="sub">' + b.categories.length + " categories, " + b.count + " questions" + (b.final ? " + Final" : "") + (spares.length ? ", " + spares.length + " spares" : "") + ". For the teacher only.</p>";
+    b.categories.forEach(function (c) {
+      h += "<h2>" + esc(c.name) + "</h2><table>";
+      c.questions.forEach(function (q) {
+        h += '<tr><td class="tick">☐</td><td class="v">' + esc(fmt(q.value)) + "</td><td>" + esc(q.q) + pic(q.img) + '</td><td class="a">' + esc(q.a) + "</td></tr>";
+      });
+      h += "</table>";
+    });
+    if (b.final) {
+      h += "<h2>Final: " + esc(b.final.category) + '</h2><table><tr><td class="tick">☐</td><td class="v">Final</td><td>' + esc(b.final.q) + pic(b.final.img) + '</td><td class="a">' + esc(b.final.a) + "</td></tr></table>";
+    }
+    if (spares.length) {
+      h += "<h2>Spare questions (not on the board)</h2><table>";
+      spares.forEach(function (r) {
+        h += '<tr><td class="tick">☐</td><td class="v">' + esc(String(r[0] || "")) + "</td><td>" + esc(String(r[2] || "")) + pic(String(r[4] || "").trim()) + '</td><td class="a">' + esc(String(r[3] || "")) + "</td></tr>";
+      });
+      h += "</table>";
+    }
+    return h + "</body></html>";
+  }
+  function printAnswerSheet(set) {
+    var w = window.open("", "_blank");
+    if (!w) { toast("Your browser blocked the answer sheet window. Allow pop-ups for this site, then try again."); return; }
+    w.document.open();
+    w.document.write(answerSheetHtml(set));
+    w.document.close();
+    w.focus();
+    setTimeout(function () { try { w.print(); } catch (e) { /* the Print button is on the sheet */ } }, 300);
   }
 
   function toggleFullscreen() {
@@ -1629,7 +1703,7 @@
       }
       case "score-done": scoreDone(); break;
       case "back-board":
-        timerStop(); ui.boardsUp = null; ui.boardsReady = false;
+        timerStop(); boardsUpCancel(); ui.boardsReady = false;
         game.phase = "board"; game.current = null; saveGame(); render();
         break;
       case "timer-toggle":
@@ -1637,6 +1711,8 @@
         paintTimer();
         break;
       case "boards-up": boardsUpCountdown(); break;
+      case "timer-add": timerAdd(15); break;
+      case "answer-sheet": { var ps = findSet(el.dataset.id); if (ps) printAnswerSheet(ps); break; }
       case "undo": case "undo-end": undo(); break;
       case "adjust": ui.modal = { type: "adjust" }; render(); break;
       case "adjust-save":
@@ -1668,7 +1744,7 @@
         saveGame(); render();
         if (game.settings.finalTimer) timerStart();
         break;
-      case "final-answer": timerStop(); ui.boardsUp = null; ui.boardsReady = false; game.final.stage = "answer"; saveGame(); render(); break;
+      case "final-answer": timerStop(); boardsUpCancel(); ui.boardsReady = false; game.final.stage = "answer"; saveGame(); render(); break;
       case "final-mark": game.final.results[+el.dataset.team] = el.dataset.mark; saveGame(); render(); break;
       case "final-done": finalDone(); break;
       case "copy-review": {
@@ -1789,14 +1865,19 @@
       return;
     }
     var k = e.key;
+    var space = (k === " " || k === "Spacebar") && game.phase !== "end";
+    // Space moves the game forward, so it never also presses whatever button has focus.
+    if (space) e.preventDefault();
+    if (space && e.repeat) return;
     if (k === "f" || k === "F") { toggleFullscreen(); return; }
-    if (game.phase === "board" && (k === "r" || k === "R")) { randomQuestion(); return; }
+    if (game.phase === "board" && (k === "r" || k === "R" || space)) { randomQuestion(); return; }
     if (game.phase === "question") {
       var cur = game.current;
       if (k === "Escape") { app.querySelector("[data-action=back-board]").click(); return; }
       if (k === "t" || k === "T") { app.querySelector("[data-action=timer-toggle]") && app.querySelector("[data-action=timer-toggle]").click(); return; }
+      if (cur.stage === "ask" && (k === "+" || k === "=")) { timerAdd(15); return; }
       if (k === "b" || k === "B") { boardsUpCountdown(); return; }
-      if (cur.stage === "ask" && (k === " " || k === "Enter")) { e.preventDefault(); showAnswer(); return; }
+      if (cur.stage === "ask" && (space || k === "Enter")) { e.preventDefault(); showAnswer(); return; }
       if (cur.stage === "answer") {
         if (/^[0-9]$/.test(k)) {
           var i = k === "0" ? 9 : +k - 1;
@@ -1808,13 +1889,20 @@
           return;
         }
         if (k === "a" || k === "A") { app.querySelector('[data-action=mark-all][data-mark="R"]').click(); return; }
-        if (k === "Enter") { e.preventDefault(); scoreDone(); }
+        if (k === "Enter") { e.preventDefault(); scoreDone(); return; }
+        // Space scores too, but only once a team is marked, so a double tap can't skip the marking.
+        if (space) {
+          if (cur.marks.some(function (m) { return m && m !== "P"; })) scoreDone();
+          else toast("Mark the teams first, then press Space. (Enter scores it with no changes.)");
+        }
       }
     } else if (game.phase === "final") {
       var f = game.final;
       if (k === "t" || k === "T") { var tb = app.querySelector("[data-action=timer-toggle]"); if (tb) tb.click(); return; }
+      if (f.stage === "question" && (k === "+" || k === "=")) { timerAdd(15); return; }
+      if (f.stage === "category" && space) { app.querySelector("[data-action=final-wagers]").click(); return; }
       if ((k === "b" || k === "B") && f.stage === "question") { boardsUpCountdown(); return; }
-      if (f.stage === "question" && (k === " " || k === "Enter")) { e.preventDefault(); app.querySelector("[data-action=final-answer]").click(); return; }
+      if (f.stage === "question" && (space || k === "Enter")) { e.preventDefault(); app.querySelector("[data-action=final-answer]").click(); return; }
       if (f.stage === "answer" && /^[0-9]$/.test(k)) {
         var j = k === "0" ? 9 : +k - 1;
         if (j < game.teams.length) {

@@ -8,8 +8,9 @@ A free, Jeopardy-style review game for whole-class review on a projector. One bo
 - **Auto-saves** after every question, so a refresh or the bell doesn't lose the game.
 - **Questions to review** at the end: the questions the fewest teams got right.
 - **Random question** button: a quick scramble across the open tiles lands on one.
-- **"3, 2, 1, boards up"** countdown. The answer stays hidden until you reveal it, so you can check every board is up.
-- **Writing timer** (default 30 seconds) ticks for the last 10 seconds, then runs "3, 2, 1, boards up".
+- **"3, 2, 1, boards up"** countdown, one second per number. The answer stays hidden until you reveal it, so you can check every board is up.
+- **Writing timer** (default 30 seconds, real seconds, starting as soon as the question opens) ticks for the last 10 seconds, then runs "3, 2, 1, boards up". **+15 s** (or the + key) gives more writing time, even after time is up.
+- **Answer sheet**: print every question, answer and spare in a set before class (Answer sheet button next to the set).
 - **Everyone right / Everyone wrong** buttons (A key for everyone right) alongside per-team number keys.
 - **Team colours** chosen at setup, and a **podium** with confetti at the end.
 - Optional **Comeback question**: once, about halfway through, the last-place team scores double if right.
@@ -44,4 +45,4 @@ Open `index.html` in a browser, or publish the repository with GitHub Pages (Set
 
 ## Keyboard
 
-Space: reveal answer · 1–9, 0: mark a team (Right, Wrong, Pass) · A: everyone right · Enter: done · R: random question · B: boards up countdown · T: timer · Esc: back to board · F: full screen.
+Space moves the game on: random question from the board, reveal the answer, then Done once at least one team is marked · 1–9, 0: mark a team (Right, Wrong, Pass) · A: everyone right · Enter: done · R: random question · B: boards up countdown · T: timer · +: add 15 seconds · Esc: back to board · F: full screen.
