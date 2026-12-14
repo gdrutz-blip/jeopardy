@@ -224,6 +224,9 @@ textarea.import-box {
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+/* 7 or more teams: smaller names, up to 3 lines, so a long name still fits whole. */
+.scores.many .score { padding: 6px 6px; }
+.scores.many .score .tname { font-size: clamp(0.8rem, 1.15vw, 1.15rem); -webkit-line-clamp: 3; }
 .score .tpts { font-size: clamp(1.4rem, 2.8vw, 2.4rem); font-weight: bold; }
 .score .tpts.neg { color: #ff9c9c; }
 .score .delta { font-size: 1rem; font-weight: bold; height: 1.2em; }
