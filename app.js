@@ -491,7 +491,7 @@
   }
 
   function scoresHtml(withPicker) {
-    return '<div class="scores">' + game.teams.map(function (t, i) {
+    return '<div class="scores' + (game.teams.length > 6 ? " many" : "") + '">' + game.teams.map(function (t, i) {
       var d = ui.deltas && ui.deltas[i];
       var deltaHtml = d ? '<div class="delta ' + (d > 0 ? "up" : "down") + '">' + (d > 0 ? "+" : "") + fmt(d) + "</div>" : '<div class="delta"></div>';
       return '<div class="score' + (withPicker && game.picker === i ? " picking" : "") + '" style="--team:' + teamColor(i) + '" data-action="set-picker" data-team="' + i + '" title="Click to make this team pick next">' +
