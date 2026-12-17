@@ -14,6 +14,7 @@ NAMES = {
     "grade8-water-systems-review": "Grade 8 Water Systems: Unit Review",
     "grade8-systems-in-action-review": "Grade 8 Systems in Action: Unit Review",
     "grade8-fluids-review": "Grade 8 Fluids: Unit Review",
+    "holiday-figurative-language": "Holiday Figurative Language",
 }
 
 out = []
