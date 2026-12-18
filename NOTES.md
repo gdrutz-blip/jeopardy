@@ -33,8 +33,8 @@ Privacy: nothing is sent to a server. Games, prefs and imported sets live in `lo
 | File | What it does |
 | --- | --- |
 | `index.html` | Bare shell: one `<main id="app">`, loads the stylesheet, `sets/builtin.js`, then `app.js`. |
-| `app.js` (~1,900 lines) | The whole app in one IIFE, plain ES5-style JavaScript, no framework. See section 4. |
-| `style.css` (~520 lines) | All styling: projector-friendly board, large type, team colours, timer states, podium, print styles for the answer sheet, small-screen and reduced-motion media queries. |
+| `app.js` (~1,900 lines) | The whole app in one IIFE, plain ES5-style JavaScript, no framework (the printable answer sheet opens in a new window with its own inline styles). See section 4. |
+| `style.css` (~520 lines) | All styling: projector-friendly board, large type, team colours, timer states, podium, small-screen and reduced-motion media queries. |
 | `sets/*.csv` | Source of truth for built-in question sets (Cells, Water Systems, Systems in Action, Fluids, Holiday Figurative Language). |
 | `sets/builtin.js` | Generated. `window.BUILTIN_SETS = [{id, name, csv}, ...]`. Don't edit by hand. |
 | `tools/build_sets.py` | Regenerates `sets/builtin.js` from the CSVs. Holds the display-name table. |
