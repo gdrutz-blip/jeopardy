@@ -19,7 +19,7 @@ A free, Jeopardy-style review game for whole-class review on a projector. One bo
 - **Pictures**: put an image link in the Image column. Google Drive share links work if the file is shared as "Anyone with the link".
 - Optional class-end clock with a reminder to go to Final, score adjustments and Undo.
 
-Nothing is sent anywhere: games and question sets are stored in the browser on the computer running the game.
+Nothing is sent anywhere: games and question sets are stored in the browser on the computer running the game. Use **Backup, Download backup** on the setup screen to keep a copy of your own sets and settings, and **Load a backup** to bring them back on another computer or after clearing the browser.
 
 ## Question sets
 
@@ -38,6 +38,17 @@ No spreadsheet? Click **Make a board** on the setup screen. Pick how many catego
 To change a set after loading it, click **Edit** next to it on the setup screen (or **Edit questions** under the preview before saving). Click **Download CSV** to get the fixed file back.
 
 Built-in sets live in `sets/*.csv`. After adding or editing one, run `python3 tools/build_sets.py` to rebuild `sets/builtin.js`.
+
+## Files
+
+- `index.html` loads `style.css`, `sets/builtin.js`, `parser.js` and `app.js`, each with the same `?v=` number. Raise that number on every change so browsers load the new files.
+- `parser.js`: reading and writing question sets (CSV parsing, building the board, picture links, CSV downloads). No page code, so the tests can load it.
+- `app.js`: the game itself.
+- `sets/builtin.js` is made by `tools/build_sets.py` from `sets/*.csv`. Don't edit it by hand.
+
+## Tests
+
+Run `node tests/run.js` (Node only, nothing to install). It tests `parser.js` and checks that the `?v=` numbers match and that `sets/builtin.js` is up to date with the CSV files.
 
 ## Running it
 
