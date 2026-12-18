@@ -13,10 +13,15 @@
     draft: "crg.boardDraft",
   };
   var MAX_TEAMS = 12;
-  var MAX_CATEGORIES = 6;
-  var MAX_ROWS = 6;
+  var P = window.CRG_PARSER; // parser.js, loaded before this file
+  var MAX_CATEGORIES = P.MAX_CATEGORIES;
+  var MAX_ROWS = P.MAX_ROWS;
+  var parseDelimited = P.parseDelimited, normalizeRows = P.normalizeRows, toCsv = P.toCsv, rowsToCsv = P.rowsToCsv,
+    buildSet = P.buildSet, buildFromRows = P.buildFromRows, sheetCsvUrl = P.sheetCsvUrl, safeImgUrl = P.safeImgUrl;
   var WARN_MINUTES = 8;
   var FINAL_MIN_WAGER_CAP = 500;
+  var SHEET_TIMEOUT_MS = 20000;
+  var MAX_TOASTS = 3;
   var PALETTE = ["#e6194b", "#3cb44b", "#ff9f1c", "#4363d8", "#a24bd8", "#2ec4b6",
     "#f032e6", "#9a6324", "#bcf60c", "#ff6b6b", "#008080", "#fabebe"];
   var TEMPLATE_CSV =
@@ -64,163 +69,17 @@
   }
   function $(sel) { return document.querySelector(sel); }
 
-  // Google Drive share links don't display as images; turn them into a direct image link.
-  function imgUrl(u) {
-    u = String(u || "").trim();
-    var m = u.match(/drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?(?:export=\w+&)?id=)([a-zA-Z0-9_-]+)/);
-    return m ? "https://drive.google.com/thumbnail?id=" + m[1] + "&sz=w1600" : u;
-  }
   function imgHtml(u) {
     if (!u) return "";
-    return '<img class="qimg" src="' + esc(imgUrl(u)) + '" alt="" onerror="this.outerHTML=\'<p class=&quot;muted small&quot;>The picture for this question did not load. Check that its link is shared publicly.</p>\'">';
+    var src = safeImgUrl(u);
+    if (!src) return '<p class="muted small">This question\'s picture link isn\'t a web link (it should start with https://), so it isn\'t shown.</p>';
+    return '<img class="qimg" src="' + esc(src) + '" alt="" onerror="this.outerHTML=\'<p class=&quot;muted small&quot;>The picture for this question did not load. Check that its link is shared publicly.</p>\'">';
   }
   function teamColor(i) { return (game && game.teams[i] && game.teams[i].color) || PALETTE[i % PALETTE.length]; }
   function dot(i) { return '<span class="dot" style="background:' + teamColor(i) + '"></span>'; }
 
-  // ---------- CSV / TSV parsing ----------
-  function parseDelimited(text) {
-    text = String(text || "").replace(/^﻿/, "").replace(/\r\n?/g, "\n");
-    var firstLine = text.split("\n")[0] || "";
-    var delim = firstLine.indexOf("\t") >= 0 ? "\t" : ",";
-    var rows = [];
-    var row = [];
-    var field = "";
-    var inQuotes = false;
-    for (var i = 0; i < text.length; i++) {
-      var c = text[i];
-      if (inQuotes) {
-        if (c === '"') {
-          if (text[i + 1] === '"') { field += '"'; i++; }
-          else inQuotes = false;
-        } else field += c;
-      } else if (c === '"' && field === "") {
-        inQuotes = true;
-      } else if (c === delim) {
-        row.push(field); field = "";
-      } else if (c === "\n") {
-        row.push(field); rows.push(row); row = []; field = "";
-      } else field += c;
-    }
-    if (field !== "" || row.length) { row.push(field); rows.push(row); }
-    return rows
-      .map(function (r) { return r.map(function (f) { return f.trim(); }); })
-      .filter(function (r) { return r.some(function (f) { return f !== ""; }); });
-  }
-
-  var EDIT_COLS = ["Category", "Value", "Question", "Answer", "Image"];
-
-  // Spreadsheet text as rows of exactly [Category, Value, Question, Answer, Image],
-  // whatever order the columns were in. The header row is left out.
-  function normalizeRows(text) {
-    var rows = parseDelimited(text);
-    if (!rows.length) return { rows: [], hasHeader: false };
-    var col = { category: 0, value: 1, question: 2, answer: 3, image: 4 };
-    var head = rows[0].map(function (h) { return h.toLowerCase(); });
-    var hasHeader = head.some(function (h) { return /categor/.test(h); }) &&
-      head.some(function (h) { return /question|clue/.test(h); });
-    if (hasHeader) {
-      var find = function (re, dflt) {
-        for (var i = 0; i < head.length; i++) if (re.test(head[i])) return i;
-        return dflt;
-      };
-      col = {
-        category: find(/categor/, 0),
-        value: find(/value|points|pts|score/, -1),
-        question: find(/question|clue/, 2),
-        answer: find(/answer|response/, 3),
-        image: find(/image|picture|img|photo/, -1),
-      };
-      rows = rows.slice(1);
-    }
-    return {
-      hasHeader: hasHeader,
-      rows: rows.map(function (r) {
-        var cell = function (i) { return i >= 0 && i < r.length ? r[i] : ""; };
-        return [cell(col.category), cell(col.value), cell(col.question), cell(col.answer), cell(col.image)];
-      }),
-    };
-  }
-
-  // Rows from normalizeRows (or the editor) back to a CSV with the standard header.
-  function rowsToCsv(rows) {
-    return toCsv([EDIT_COLS].concat(rows.filter(function (r) {
-      return r.some(function (f) { return String(f).trim() !== ""; });
-    })));
-  }
-
-  // Turns spreadsheet rows into a board. Columns: Category, Value, Question, Answer, Image.
-  // Each question keeps "row", its place in normalizeRows(text).rows, so edits can find it.
-  function buildSet(text) {
-    var norm = normalizeRows(text);
-    return buildFromRows(norm.rows, norm.hasHeader ? 2 : 1);
-  }
-  // firstLine: the row number to show in messages for rows[0].
-  function buildFromRows(rows, firstLine) {
-    var result = { categories: [], final: null, errors: [], warnings: [], spares: 0, count: 0 };
-    if (!rows.length) {
-      result.errors.push("Nothing to import yet. Paste rows from your spreadsheet.");
-      return result;
-    }
-    var byName = {};
-    rows.forEach(function (r, idx) {
-      var cell = function (i) { return String(r[i] == null ? "" : r[i]).trim(); };
-      var cat = cell(0);
-      var rawVal = cell(1);
-      var q = cell(2);
-      var a = cell(3);
-      var img = cell(4);
-      var line = idx + firstLine;
-      if (!q && !a) return;
-      if (/^spare/i.test(rawVal)) { result.spares++; return; }
-      if (!q) { result.errors.push("Row " + line + " has an answer but no question."); return; }
-      if (!a) result.warnings.push("Row " + line + " has no answer.");
-      if (/^final/i.test(rawVal)) {
-        if (result.final) result.warnings.push("More than one FINAL row. Using the first one.");
-        else result.final = { category: cat || "Final", q: q, a: a, img: img, row: idx };
-        return;
-      }
-      if (!cat) { result.errors.push("Row " + line + " has no category."); return; }
-      var key = cat.toLowerCase();
-      if (!byName[key]) {
-        byName[key] = { name: cat, questions: [] };
-        result.categories.push(byName[key]);
-      }
-      var num = parseInt(String(rawVal).replace(/[^0-9-]/g, ""), 10);
-      byName[key].questions.push({ value: isNaN(num) ? null : num, q: q, a: a, img: img, row: idx });
-    });
-    if (result.categories.length > MAX_CATEGORIES) {
-      result.warnings.push("Only the first " + MAX_CATEGORIES + " categories fit on the board. Extra categories were left out.");
-      result.categories = result.categories.slice(0, MAX_CATEGORIES);
-    }
-    result.categories.forEach(function (c) {
-      c.questions.forEach(function (q, i) { if (q.value == null) q.value = (i + 1) * 100; });
-      c.questions.sort(function (x, y) { return x.value - y.value; });
-      if (c.questions.length > MAX_ROWS) {
-        result.warnings.push('"' + c.name + '" has ' + c.questions.length + " questions. Only the first " + MAX_ROWS + " are used. Mark extras as SPARE.");
-        c.questions = c.questions.slice(0, MAX_ROWS);
-      }
-      result.count += c.questions.length;
-    });
-    var sizes = result.categories.map(function (c) { return c.questions.length; });
-    if (sizes.length && Math.min.apply(null, sizes) !== Math.max.apply(null, sizes)) {
-      result.warnings.push("Categories have different numbers of questions, so some board spaces will be blank.");
-    }
-    if (!result.categories.length) result.errors.push("No board questions found. Check the columns: Category, Value, Question, Answer.");
-    if (!result.final) result.warnings.push("No Final question (a row with FINAL in the Value column). The game will end after the board.");
-    return result;
-  }
-
-  function toCsv(rows) {
-    return rows.map(function (r) {
-      return r.map(function (f) {
-        f = String(f == null ? "" : f);
-        return /[",\n]/.test(f) ? '"' + f.replace(/"/g, '""') + '"' : f;
-      }).join(",");
-    }).join("\n") + "\n";
-  }
-
-  function download(filename, text) {
-    var blob = new Blob([text], { type: "text/csv;charset=utf-8" });
+  function download(filename, text, type) {
+    var blob = new Blob([text], { type: type || "text/csv;charset=utf-8" });
     var url = URL.createObjectURL(blob);
     var a = document.createElement("a");
     a.href = url;
@@ -231,28 +90,29 @@
     setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
   }
 
-  function sheetCsvUrl(link) {
-    var m = String(link).match(/\/spreadsheets\/d\/(?:e\/)?([a-zA-Z0-9_-]+)/);
-    if (!m) return null;
-    if (/\/d\/e\//.test(link)) {
-      // "Publish to web" link
-      var base = link.split("?")[0].replace(/\/pubhtml.*$|\/pub.*$/, "");
-      var gidP = (link.match(/[#&?]gid=(\d+)/) || [])[1];
-      return base + "/pub?output=csv" + (gidP ? "&gid=" + gidP : "");
-    }
-    var gid = (link.match(/[#&?]gid=(\d+)/) || [])[1];
-    return "https://docs.google.com/spreadsheets/d/" + m[1] + "/gviz/tq?tqx=out:csv" + (gid ? "&gid=" + gid : "");
-  }
-
   function fetchSheet(link) {
     var url = sheetCsvUrl(link);
     if (!url) return Promise.reject(new Error("That doesn't look like a Google Sheets link."));
-    return fetch(url).then(function (res) {
+    // no-store: always get the sheet as it is now, not a copy saved before your last edit.
+    var opts = { cache: "no-store" };
+    var stopper = typeof AbortController === "function" ? new AbortController() : null;
+    var giveUp = null;
+    if (stopper) {
+      opts.signal = stopper.signal;
+      giveUp = setTimeout(function () { stopper.abort(); }, SHEET_TIMEOUT_MS);
+    }
+    return fetch(url, opts).then(function (res) {
       if (!res.ok) throw new Error("Google returned an error (" + res.status + "). Is the sheet shared as \"Anyone with the link can view\"?");
       return res.text();
     }).then(function (text) {
+      clearTimeout(giveUp);
       if (/^\s*</.test(text)) throw new Error("Couldn't read the sheet. Share it as \"Anyone with the link can view\" and try again.");
       return text;
+    }, function (err) {
+      clearTimeout(giveUp);
+      if (err && err.name === "AbortError") throw new Error("Google Sheets didn't answer in " + SHEET_TIMEOUT_MS / 1000 + " seconds. Check the internet connection and try again.");
+      if (err instanceof TypeError) throw new Error("Couldn't reach Google Sheets. Check the internet connection and try again.");
+      throw err;
     });
   }
 
@@ -447,18 +307,31 @@
     }
   }, 15000);
 
+  // A message at the bottom of the screen for 6 seconds. Messages stack, newest
+  // at the bottom, and only the newest few stay so they don't fill the projector.
   function toast(text) {
+    var box = document.getElementById("toasts");
+    if (!box) {
+      box = document.createElement("div");
+      box.id = "toasts";
+      box.className = "toasts";
+      box.setAttribute("role", "status");
+      document.body.appendChild(box);
+    }
+    while (box.children.length >= MAX_TOASTS) box.removeChild(box.firstChild);
     var t = document.createElement("div");
     t.className = "toast";
     t.textContent = text;
-    document.body.appendChild(t);
-    setTimeout(function () { t.remove(); }, 6000);
+    box.appendChild(t);
+    setTimeout(function () { if (t.parentNode) t.parentNode.removeChild(t); }, 6000);
   }
 
   // ---------- Rendering ----------
   var app = document.getElementById("app");
 
   function render() {
+    // A new screen replaces the board's tiles, so a random-question scramble can't carry on.
+    if (ui.scrambling) cancelScramble();
     var view = ui.view;
     if (view === "edit" && !ui.editor) view = ui.view = "setup";
     if (view === "make" && !ui.maker) view = ui.view = "setup";
@@ -598,6 +471,15 @@
     if (ui.importMsg) h += '<p class="' + ui.importMsg.cls + '">' + esc(ui.importMsg.text) + "</p>";
     if (ui.preview) h += previewHtml(ui.preview);
     h += "</section>";
+
+    // Backup
+    var mine = savedSets().length;
+    h += '<section class="card"><h2>Backup</h2>' +
+      '<p class="muted small">Your own question sets and settings are kept only in this browser. Download a backup file to keep them safe, ' +
+      "or to move them to another computer. Clearing the browser's data deletes them, but a backup brings them back.</p>" +
+      '<div class="row"><button class="ghost" data-action="backup-download">Download backup</button>' +
+      '<label class="ghost file-btn">Load a backup <input type="file" accept=".json,application/json" data-action="backup-load"></label>' +
+      '<span class="muted small">' + mine + " question set" + (mine === 1 ? "" : "s") + " of your own on this computer.</span></div></section>";
 
     h += '<p class="muted small" style="margin-top:24px">Keys during a game: <strong>Space</strong> moves the game on (random question, reveal answer, then done once teams are marked) · <strong>1–9, 0</strong> mark a team (Right, Wrong, Pass) · <strong>A</strong> everyone right · <strong>Enter</strong> done · <strong>R</strong> random question · <strong>B</strong> boards up countdown · <strong>T</strong> timer · <strong>+</strong> add 15 seconds · <strong>Esc</strong> back to board · <strong>F</strong> full screen.</p>';
     h += "</div>";
@@ -974,22 +856,22 @@
     return null;
   }
 
-  // Saves an in-game fix into the stored question set too. Returns the set, or null if it can't.
+  // Saves an in-game fix into the stored question set too.
+  // Returns {set} when saved, {set, missed: true} when the set no longer has this
+  // question (it was edited or reloaded from the sheet during the game), or null
+  // for a built-in or deleted set, which can't be changed.
   function saveFixToSet(tq, oldQ, oldA) {
     var set = findSet(game.setId);
     if (!set || set.builtin) return null;
     var rows = normalizeRows(set.csv).rows;
-    var idx = tq.row != null && rows[tq.row] && rows[tq.row][2] === oldQ ? tq.row : -1;
-    if (idx < 0) {
-      for (var i = 0; i < rows.length; i++) if (rows[i][2] === oldQ && rows[i][3] === oldA) { idx = i; break; }
-    }
-    if (idx < 0) return null;
+    var idx = P.findQuestionRow(rows, tq.row, oldQ, oldA);
+    if (idx < 0) return { set: set, missed: true };
     rows[idx][2] = tq.q; rows[idx][3] = tq.a; rows[idx][4] = tq.img || "";
     set.csv = rowsToCsv(rows);
     set.saved = Date.now();
     storeSet(set);
-    applyToGame(set); // keeps every question's row number in step with the saved file
-    return set;
+    if (!applyToGame(set)) tq.row = idx; // applyToGame renumbers every question when the board's shape still matches
+    return { set: set };
   }
 
   // ----- Board -----
@@ -1351,16 +1233,22 @@
   function readWagers() {
     app.querySelectorAll("[data-action=wager]").forEach(function (el) {
       var i = +el.dataset.team;
-      var v = el.value === "" ? null : Math.round(Math.abs(+el.value || 0));
-      if (v != null) v = Math.min(v, maxWager(game.teams[i]));
-      game.final.wagers[i] = v;
+      game.final.wagers[i] = el.value === "" ? null : clampWager(el.value, game.teams[i]);
     });
+  }
+
+  // A wager as a whole number from 0 up to the team's max.
+  function clampWager(w, team) {
+    w = Math.round(Math.abs(+w || 0));
+    return Math.min(w, maxWager(team));
   }
 
   function finalDone() {
     var f = game.final;
+    // Clamp again here: scores can change after wagers are typed (Adjust scores).
     var deltas = game.teams.map(function (t, i) {
-      var w = f.wagers[i] || 0;
+      var w = clampWager(f.wagers[i], t);
+      f.wagers[i] = w;
       return f.results[i] === "R" ? w : f.results[i] === "W" ? -w : 0;
     });
     game.teams.forEach(function (t, i) { t.score += deltas[i]; });
@@ -1425,6 +1313,13 @@
   }
 
   // Random question: a short scramble across the open tiles, then it opens one.
+  // Leaving the board (Menu, Go to Final, End game, Undo) cancels a scramble that's under way.
+  var scrambleTimer = null;
+  function cancelScramble() {
+    clearTimeout(scrambleTimer);
+    scrambleTimer = null;
+    ui.scrambling = false;
+  }
   function randomQuestion() {
     if (ui.scrambling) return;
     var tiles = Array.prototype.slice.call(app.querySelectorAll("button.tile[data-action=open-q]"));
@@ -1442,12 +1337,15 @@
       beep(n === steps - 1 ? 880 : 500 + n * 20, n === steps - 1 ? 300 : 50);
       prev = el;
       n++;
-      if (n < steps) setTimeout(step, 60 + n * n * 1.6);
+      if (n < steps) scrambleTimer = setTimeout(step, 60 + n * n * 1.6);
       else {
         el.classList.add("chosen");
-        setTimeout(function () {
-          ui.scrambling = false;
-          openQuestion(+pick.dataset.ci, +pick.dataset.qi);
+        scrambleTimer = setTimeout(function () {
+          cancelScramble();
+          var ci = +pick.dataset.ci, qi = +pick.dataset.qi;
+          var q = game && game.categories[ci] && game.categories[ci].questions[qi];
+          // Open it only if the board is still showing and the tile is still open.
+          if (ui.view === "game" && !ui.modal && game.phase === "board" && q && !q.played) openQuestion(ci, qi);
         }, 900);
       }
     }
@@ -1504,6 +1402,9 @@
   function printAnswerSheet(set) {
     var w = window.open("", "_blank");
     if (!w) { toast("Your browser blocked the answer sheet window. Allow pop-ups for this site, then try again."); return; }
+    // The sheet doesn't need to reach back to the game. ("noopener" in window.open
+    // would also do this, but then the game couldn't write the sheet into the window.)
+    try { w.opener = null; } catch (e) { /* some browsers don't allow it; the sheet has no links anyway */ }
     w.document.open();
     w.document.write(answerSheetHtml(set));
     w.document.close();
@@ -1515,6 +1416,73 @@
     if (!document.fullscreenElement) {
       (document.documentElement.requestFullscreen || function () {}).call(document.documentElement);
     } else if (document.exitFullscreen) document.exitFullscreen();
+  }
+
+  // ----- Backup -----
+  // One file with the teacher's own question sets, settings and unfinished board.
+  // Built-in sets aren't included (they come with the site), nor the game in progress.
+  var BACKUP_APP = "class-review-game";
+  function backupJson() {
+    return JSON.stringify({
+      app: BACKUP_APP,
+      kind: "backup",
+      version: 1,
+      saved: new Date().toISOString(),
+      sets: savedSets(),
+      prefs: prefs,
+      boardDraft: load(KEYS.draft, null),
+    }, null, 2);
+  }
+  function str(v) { return typeof v === "string" ? v : ""; }
+  // Checks a backup file and keeps only what the game knows how to use.
+  // Returns {sets, prefs, draft, saved} or throws an Error with a message for the teacher.
+  function readBackup(text) {
+    var data;
+    try { data = JSON.parse(text); } catch (e) { throw new Error("That file isn't a backup from this game."); }
+    if (!data || data.app !== BACKUP_APP || data.kind !== "backup" || !Array.isArray(data.sets)) {
+      throw new Error("That file isn't a backup from this game.");
+    }
+    var sets = data.sets.filter(function (x) { return x && typeof x.csv === "string" && str(x.name).trim(); })
+      .map(function (x) {
+        return { id: str(x.id) && !/^builtin:/.test(x.id) ? x.id : uid(), name: x.name.trim(), csv: x.csv, sheetUrl: str(x.sheetUrl), saved: +x.saved || Date.now() };
+      });
+    var p = data.prefs && typeof data.prefs === "object" ? data.prefs : {};
+    var clean = {};
+    if (Array.isArray(p.teamNames) && p.teamNames.length >= 2 && p.teamNames.length <= MAX_TEAMS) {
+      clean.teamNames = p.teamNames.map(function (n, i) { return str(n).slice(0, 24) || "Team " + (i + 1); });
+    }
+    if ([0, 15, 20, 25, 30, 45, 60, 90].indexOf(p.timer) >= 0) clean.timer = p.timer;
+    if ([0, 30, 45, 60, 90, 120].indexOf(p.finalTimer) >= 0) clean.finalTimer = p.finalTimer;
+    if (p.endTime === "" || /^\d{2}:\d{2}$/.test(str(p.endTime))) clean.endTime = p.endTime;
+    if (typeof p.sound === "boolean") clean.sound = p.sound;
+    if (typeof p.comeback === "boolean") clean.comeback = p.comeback;
+    // Colours go into the page's styles, so only the game's own colours are accepted.
+    if (Array.isArray(p.teamColors)) clean.teamColors = p.teamColors.map(function (c) { return PALETTE.indexOf(c) >= 0 ? c : null; });
+    if (str(p.setId)) clean.setId = p.setId;
+    var d = data.boardDraft;
+    var draft = d && typeof d === "object" && Array.isArray(d.cells) ? d : null;
+    return { sets: sets, prefs: clean, draft: draft, saved: str(data.saved) };
+  }
+  function applyBackup(b) {
+    var have = savedSets();
+    var ids = have.map(function (x) { return x.id; });
+    var replaced = 0;
+    b.sets.forEach(function (x) {
+      var at = ids.indexOf(x.id);
+      if (at >= 0) { have[at] = x; replaced++; } else { have.push(x); ids.push(x.id); }
+    });
+    save(KEYS.sets, have);
+    Object.keys(b.prefs).forEach(function (k) { prefs[k] = b.prefs[k]; });
+    savePrefs();
+    if (b.draft && !hasBoardDraft()) save(KEYS.draft, b.draft);
+    render();
+    toast("Backup loaded: " + b.sets.length + " question set" + (b.sets.length === 1 ? "" : "s") +
+      (replaced ? " (" + replaced + " replaced the same set on this computer)" : "") + ", plus your team names and options.");
+  }
+
+  // A set name as a safe file name, like "Cells-review".
+  function fileName(name, fallback) {
+    return String(name || "").trim().replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") || fallback;
   }
 
   function setToCsvRows(set) {
@@ -1584,7 +1552,7 @@
       }
       case "export-set": {
         var es = findSet(el.dataset.id);
-        if (es) download(es.name.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") + ".csv", toCsv(setToCsvRows(es)));
+        if (es) download(fileName(es.name, "question-set") + ".csv", toCsv(setToCsvRows(es), true));
         break;
       }
       case "delete-set": {
@@ -1631,7 +1599,7 @@
         else closeEditor();
         break;
       case "edit-download":
-        download((ui.editor.name.trim() || "question-set").replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") + ".csv", rowsToCsv(ui.editor.rows));
+        download(fileName(ui.editor.name, "question-set") + ".csv", rowsToCsv(ui.editor.rows, true));
         break;
       case "edit-save": saveEditor(); break;
       case "make-board": openMaker(); break;
@@ -1648,7 +1616,7 @@
         });
         break;
       case "mk-download":
-        download((ui.maker.name.trim() || "my-board").replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") + ".csv", rowsToCsv(makerRows(ui.maker)));
+        download(fileName(ui.maker.name, "my-board") + ".csv", rowsToCsv(makerRows(ui.maker), true));
         break;
       case "mk-save": {
         var ms = saveMaker();
@@ -1665,7 +1633,7 @@
       case "edit-q": {
         var et = editTarget();
         if (!et) return;
-        timerStop(); paintTimer();
+        timerStop(); boardsUpCancel(); paintTimer();
         ui.modal = { type: "edit-q", q: et.q, a: et.a, img: et.img || "" };
         render();
         break;
@@ -1678,11 +1646,13 @@
         if (!nq) { toast("The question can't be blank."); return; }
         var oldQ = tq.q, oldA = tq.a;
         tq.q = nq; tq.a = md.a.trim(); tq.img = md.img.trim();
-        var fixedSet = saveFixToSet(tq, oldQ, oldA);
+        var fix = saveFixToSet(tq, oldQ, oldA);
         ui.modal = null;
         saveGame();
         render();
-        toast(fixedSet ? (fixedSet.sheetUrl ? "Fixed and saved. Fix your Google Sheet too, or Reload from sheet will undo it." : 'Fixed, and saved in "' + fixedSet.name + '".') : "Fixed for this game.");
+        if (!fix) toast("Fixed for this game.");
+        else if (fix.missed) toast('Fixed for this game only. This question has changed in "' + fix.set.name + '" since the game started, so the saved set wasn\'t changed. Use Edit on the setup screen to fix it there.');
+        else toast(fix.set.sheetUrl ? "Fixed and saved. Fix your Google Sheet too, or Reload from sheet will undo it." : 'Fixed, and saved in "' + fix.set.name + '".');
         break;
       }
       case "open-q": if (!ui.scrambling) openQuestion(+el.dataset.ci, +el.dataset.qi); break;
@@ -1747,6 +1717,9 @@
       case "final-answer": timerStop(); boardsUpCancel(); ui.boardsReady = false; game.final.stage = "answer"; saveGame(); render(); break;
       case "final-mark": game.final.results[+el.dataset.team] = el.dataset.mark; saveGame(); render(); break;
       case "final-done": finalDone(); break;
+      case "backup-download":
+        download("class-review-game-backup-" + new Date().toISOString().slice(0, 10) + ".json", backupJson(), "application/json");
+        break;
       case "copy-review": {
         var text = reviewList().filter(function (r) { return r.right < r.total; }).map(function (r) {
           return r.cat + " (" + r.value + "): " + r.q + " | Answer: " + r.a + " | " + r.right + " of " + r.total + " right";
@@ -1759,7 +1732,7 @@
       }
       case "new-game": ui.view = "setup"; render(); break;
       case "menu": ui.modal = { type: "menu" }; render(); break;
-      case "to-setup": ui.modal = null; timerStop(); ui.view = "setup"; render(); break;
+      case "to-setup": ui.modal = null; timerStop(); boardsUpCancel(); ui.view = "setup"; render(); break;
       case "sound": game.settings.sound = !game.settings.sound; saveGame(); render(); break;
       case "fullscreen": toggleFullscreen(); break;
       case "modal-close": ui.modal = null; render(); break;
@@ -1836,6 +1809,21 @@
       var k = el.dataset.opt;
       prefs[k] = k === "endTime" ? el.value : (k === "sound" || k === "comeback") ? el.value === "1" : +el.value;
       savePrefs();
+    } else if (a === "backup-load") {
+      var bfile = el.files && el.files[0];
+      if (!bfile) return;
+      var breader = new FileReader();
+      breader.onload = function () {
+        var b;
+        try { b = readBackup(String(breader.result)); } catch (err) { toast(err.message); return; }
+        var savedOn = new Date(b.saved);
+        var when = b.saved && !isNaN(savedOn) ? " from " + savedOn.toLocaleDateString() : "";
+        confirmBox("Load this backup?", "The backup" + when + " has " + b.sets.length + " question set" + (b.sets.length === 1 ? "" : "s") +
+          ". They're added to the sets on this computer (a set that's already here is replaced by its backup copy), and your team names and options are set back to the backup's. Built-in sets and the game in progress don't change.",
+          "Load backup", function () { applyBackup(b); });
+      };
+      breader.readAsText(bfile);
+      el.value = "";
     } else if (a === "import-file") {
       var file = el.files && el.files[0];
       if (!file) return;
