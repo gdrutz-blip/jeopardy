@@ -15,6 +15,7 @@ NAMES = {
     "grade8-systems-in-action-review": "Grade 8 Systems in Action: Unit Review",
     "grade8-fluids-review": "Grade 8 Fluids: Unit Review",
     "holiday-figurative-language": "Holiday Figurative Language",
+    "harry-potter-kids": "Harry Potter Trivia: Books 1-5 (ages 7-8)",
 }
 
 out = []
