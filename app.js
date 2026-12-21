@@ -17,7 +17,8 @@
   var MAX_CATEGORIES = P.MAX_CATEGORIES;
   var MAX_ROWS = P.MAX_ROWS;
   var parseDelimited = P.parseDelimited, normalizeRows = P.normalizeRows, toCsv = P.toCsv, rowsToCsv = P.rowsToCsv,
-    buildSet = P.buildSet, buildFromRows = P.buildFromRows, sheetCsvUrl = P.sheetCsvUrl, safeImgUrl = P.safeImgUrl;
+    buildSet = P.buildSet, buildFromRows = P.buildFromRows, sheetCsvUrl = P.sheetCsvUrl, safeImgUrl = P.safeImgUrl,
+    groupSets = P.groupSets, setCategory = P.setCategory;
   var WARN_MINUTES = 8;
   var FINAL_MIN_WAGER_CAP = 500;
   var SHEET_TIMEOUT_MS = 20000;
@@ -119,7 +120,7 @@
   // ---------- Question sets ----------
   function builtinSets() {
     return (window.BUILTIN_SETS || []).map(function (s) {
-      return { id: "builtin:" + s.id, name: s.name, csv: s.csv, builtin: true };
+      return { id: "builtin:" + s.id, name: s.name, category: s.category || P.OTHER, csv: s.csv, builtin: true };
     });
   }
   function savedSets() { return load(KEYS.sets, []); }
@@ -131,6 +132,18 @@
     var sets = savedSets().filter(function (s) { return s.id !== set.id; });
     sets.unshift(set);
     save(KEYS.sets, sets);
+    // Unfold its category so the saved set shows.
+    var at = prefs.closedCats.indexOf(setCategory(set).toLowerCase());
+    if (at >= 0) { prefs.closedCats.splice(at, 1); savePrefs(); }
+  }
+  // A typed category, matched to an existing one whatever its capitals.
+  function cleanCat(name) { return P.cleanCategory(name, P.categoryNames(allSets())); }
+  // The category box: type a new name to start a new category, or pick one.
+  function categoryField(id, attrs, value) {
+    var opts = P.categoryNames(allSets().concat([{ category: "Science" }]));
+    return '<div class="field cat-field"><label for="' + id + '">Category</label>' +
+      '<input type="text" id="' + id + '" list="' + id + '-list" maxlength="40" ' + attrs + ' value="' + esc(value || P.OTHER) + '" placeholder="Other" autocomplete="off">' +
+      '<datalist id="' + id + '-list">' + opts.map(function (c) { return '<option value="' + esc(c) + '">'; }).join("") + "</datalist></div>";
   }
   function deleteSet(id) {
     save(KEYS.sets, savedSets().filter(function (s) { return s.id !== id; }));
@@ -146,7 +159,9 @@
     comeback: false,
     teamColors: [],
     setId: null,
+    closedCats: [], // library categories folded shut on the setup screen
   }, load(KEYS.prefs, {}));
+  if (!Array.isArray(prefs.closedCats)) prefs.closedCats = [];
   function prefColor(i) { return prefs.teamColors[i] || PALETTE[i % PALETTE.length]; }
   function savePrefs() { save(KEYS.prefs, prefs); }
 
@@ -157,6 +172,7 @@
     importTab: "paste",
     importText: "",
     importName: "",
+    importCat: "",
     importSheet: "",
     importMsg: null,
     preview: null,
@@ -377,7 +393,7 @@
   // ----- Setup -----
   function renderSetup() {
     var sets = allSets();
-    if (!prefs.setId || !findSet(prefs.setId)) prefs.setId = sets.length ? sets[0].id : null;
+    if (!prefs.setId || !findSet(prefs.setId)) prefs.setId = sets.length ? groupSets(sets)[0].sets[0].id : null;
     var resume = game && game.phase !== "end";
     var h = '<div class="setup">';
     h += "<h1>Class Review Game</h1>";
@@ -396,7 +412,14 @@
     // Sets
     h += '<section class="card"><h2>1. Question set</h2><div class="set-list">';
     if (!sets.length) h += '<p class="muted">No question sets yet. Add one below.</p>';
-    sets.forEach(function (s) {
+    groupSets(sets).forEach(function (g) {
+      var hasSel = g.sets.some(function (s) { return s.id === prefs.setId; });
+      var closed = prefs.closedCats.indexOf(g.category.toLowerCase()) >= 0;
+      h += '<details class="set-group" data-cat="' + esc(g.category.toLowerCase()) + '"' + (closed ? "" : " open") + ">" +
+        '<summary><span class="cat-name">' + esc(g.category) + '</span> <span class="muted small">' + g.sets.length + " set" + (g.sets.length === 1 ? "" : "s") +
+        (hasSel ? ' <span class="cat-sel">· selected set is here</span>' : "") + "</span></summary>" +
+        '<div class="set-group-list">';
+    g.sets.forEach(function (s) {
       var info = buildSet(s.csv);
       var sel = s.id === prefs.setId;
       h += '<div class="set-item' + (sel ? " selected" : "") + '">' +
@@ -410,10 +433,13 @@
         (s.builtin ? "" : '<button class="ghost" data-action="delete-set" data-id="' + esc(s.id) + '">Delete</button>') +
         "</div>";
     });
+      h += "</div></details>";
+    });
     h += "</div>";
     h += '<div class="row make-row"><button data-action="make-board">Make a board</button>' +
       '<span class="muted small">' + (hasBoardDraft() ? "Your unfinished board is saved. Click Make a board to finish it."
-        : "Type your own categories, questions and answers into a blank board.") + "</span></div>";
+        : "Type your own categories, questions and answers into a blank board.") + "</span></div>" +
+      '<p class="muted small">Sets are grouped by category. Click a category name to fold it away. To move one of your own sets, click Edit and change its Category; type a new name to start a new category.</p>';
     h += "</section>";
 
     // Teams
@@ -503,7 +529,8 @@
       h += "</tbody></table>";
       if (p.final) h += '<p><strong>Final (' + esc(p.final.category) + "):</strong> " + esc(p.final.q) + ' <span class="muted">' + esc(p.final.a) + "</span></p>";
       if (!p.errors.length) {
-        h += '<div class="row"><input type="text" placeholder="Name this set, e.g. Cells review" data-action="import-name" value="' + esc(ui.importName) + '" style="flex:1;min-width:220px">' +
+        h += '<div class="row save-row"><input type="text" placeholder="Name this set, e.g. Cells review" aria-label="Set name" data-action="import-name" value="' + esc(ui.importName) + '" style="flex:1;min-width:220px">' +
+          categoryField("import-cat", 'data-action="import-cat"', ui.importCat) +
           '<button class="ghost" data-action="edit-preview">Edit questions</button>' +
           '<button class="primary" data-action="save-set">Save set</button></div>';
       }
@@ -523,6 +550,7 @@
       builtin: !!opts.builtin,
       fromPreview: !!opts.fromPreview,
       name: opts.name || "",
+      category: opts.category || P.OTHER,
       sheetUrl: opts.sheetUrl || "",
       rows: normalizeRows(opts.csv).rows,
       find: "",
@@ -578,6 +606,7 @@
     if (ed.sheetUrl) h += '<p class="msg-warn">This set comes from a Google Sheet. "Reload from sheet" replaces edits made here, so fix the sheet too if you reload it later.</p>';
     h += '<div class="row edit-top">' +
       '<div class="field"><label for="edit-name">Set name</label><input type="text" id="edit-name" data-action="edit-name" value="' + esc(ed.name) + '" placeholder="e.g. Cells review"></div>' +
+      categoryField("edit-cat", 'data-action="edit-cat"', ed.category) +
       '<div class="field"><label for="edit-find">Find</label><input type="text" id="edit-find" data-action="edit-find" value="' + esc(ed.find) + '" placeholder="Type a word to find it"></div>' +
       "</div>";
     h += '<div id="edit-msgs">' + editorSummaryHtml() + "</div>";
@@ -616,7 +645,7 @@
     var catNames = [], values = [];
     for (var i = 0; i < MAX_CATEGORIES; i++) catNames.push("");
     for (var j = 0; j < MAX_ROWS; j++) values.push(String((j + 1) * 100));
-    return { name: "", cats: 5, rows: 5, catNames: catNames, values: values, cells: cells, final: { category: "", q: "", a: "" } };
+    return { name: "", category: P.OTHER, cats: 5, rows: 5, catNames: catNames, values: values, cells: cells, final: { category: "", q: "", a: "" } };
   }
   function hasBoardDraft() { return !!load(KEYS.draft, null); }
   function openMaker() {
@@ -726,6 +755,7 @@
       "Your board is kept on this computer as you type, so you can leave and come back to finish it.</p>";
     h += '<div class="row edit-top">' +
       '<div class="field"><label for="mk-name">Set name</label><input type="text" id="mk-name" data-mk="name" value="' + esc(m.name) + '" placeholder="e.g. Fractions review"></div>' +
+      categoryField("mk-category", 'data-mk="category"', m.category) +
       '<div class="field mk-size"><label for="mk-cats">Categories</label><select id="mk-cats" data-mk-size="cats">' + sizeOptions(MAX_CATEGORIES, m.cats) + "</select></div>" +
       '<div class="field mk-size"><label for="mk-rows">Questions per category</label><select id="mk-rows" data-mk-size="rows">' + sizeOptions(MAX_ROWS, m.rows) + "</select></div>" +
       "</div>";
@@ -780,7 +810,7 @@
       toast("Fix this first: " + k.errors[0]);
       return null;
     }
-    var set = { id: uid(), name: m.name.trim() || "My board " + new Date().toLocaleDateString(), csv: rowsToCsv(makerRows(m)), saved: Date.now() };
+    var set = { id: uid(), name: m.name.trim() || "My board " + new Date().toLocaleDateString(), category: cleanCat(m.category), csv: rowsToCsv(makerRows(m)), saved: Date.now() };
     storeSet(set);
     prefs.setId = set.id;
     savePrefs();
@@ -831,18 +861,19 @@
     if (existing) {
       existing.csv = csv;
       if (name) existing.name = name;
+      existing.category = cleanCat(ed.category);
       existing.saved = Date.now();
       set = existing;
     } else {
-      set = { id: uid(), name: name || "Question set " + new Date().toLocaleDateString(), csv: csv, sheetUrl: ed.fromPreview ? ed.sheetUrl : "", saved: Date.now() };
+      set = { id: uid(), name: name || "Question set " + new Date().toLocaleDateString(), category: cleanCat(ed.category), csv: csv, sheetUrl: ed.fromPreview ? ed.sheetUrl : "", saved: Date.now() };
     }
     storeSet(set);
     prefs.setId = set.id;
     savePrefs();
     var applied = existing && game && game.phase !== "end" && game.setId === set.id && applyToGame(set);
     if (ed.fromPreview) {
-      ui.preview = null; ui.importText = ""; ui.importName = ""; ui.importSheet = "";
-      ui.importMsg = { cls: "msg-ok", text: 'Saved "' + set.name + '". It is selected above.' };
+      ui.preview = null; ui.importText = ""; ui.importName = ""; ui.importCat = ""; ui.importSheet = "";
+      ui.importMsg = { cls: "msg-ok", text: 'Saved "' + set.name + '" in ' + setCategory(set) + '. It is selected above.' };
     }
     closeEditor();
     toast('Saved "' + set.name + '".' + (applied ? " The game in progress has the fixes too." : ""));
@@ -1444,7 +1475,7 @@
     }
     var sets = data.sets.filter(function (x) { return x && typeof x.csv === "string" && str(x.name).trim(); })
       .map(function (x) {
-        return { id: str(x.id) && !/^builtin:/.test(x.id) ? x.id : uid(), name: x.name.trim(), csv: x.csv, sheetUrl: str(x.sheetUrl), saved: +x.saved || Date.now() };
+        return { id: str(x.id) && !/^builtin:/.test(x.id) ? x.id : uid(), name: x.name.trim(), category: P.cleanCategory(x.category), csv: x.csv, sheetUrl: str(x.sheetUrl), saved: +x.saved || Date.now() };
       });
     var p = data.prefs && typeof data.prefs === "object" ? data.prefs : {};
     var clean = {};
@@ -1459,6 +1490,7 @@
     // Colours go into the page's styles, so only the game's own colours are accepted.
     if (Array.isArray(p.teamColors)) clean.teamColors = p.teamColors.map(function (c) { return PALETTE.indexOf(c) >= 0 ? c : null; });
     if (str(p.setId)) clean.setId = p.setId;
+    if (Array.isArray(p.closedCats)) clean.closedCats = p.closedCats.filter(function (c) { return typeof c === "string"; }).slice(0, 50);
     var d = data.boardDraft;
     var draft = d && typeof d === "object" && Array.isArray(d.cells) ? d : null;
     return { sets: sets, prefs: clean, draft: draft, saved: str(data.saved) };
@@ -1527,12 +1559,13 @@
         if (!p || p.errors.length) return;
         var nameEl = app.querySelector("[data-action=import-name]");
         var name = (nameEl && nameEl.value.trim()) || "Question set " + new Date().toLocaleDateString();
-        var set = { id: uid(), name: name, csv: p.raw, sheetUrl: p.sheetUrl || "", saved: Date.now() };
+        var catEl = app.querySelector("[data-action=import-cat]");
+        var set = { id: uid(), name: name, category: cleanCat(catEl ? catEl.value : ui.importCat), csv: p.raw, sheetUrl: p.sheetUrl || "", saved: Date.now() };
         storeSet(set);
         prefs.setId = set.id;
         savePrefs();
-        ui.preview = null; ui.importText = ""; ui.importName = ""; ui.importSheet = "";
-        ui.importMsg = { cls: "msg-ok", text: 'Saved "' + name + '". It is selected above.' };
+        ui.preview = null; ui.importText = ""; ui.importName = ""; ui.importCat = ""; ui.importSheet = "";
+        ui.importMsg = { cls: "msg-ok", text: 'Saved "' + name + '" in ' + set.category + '. It is selected above.' };
         render();
         break;
       }
@@ -1567,14 +1600,14 @@
       }
       case "edit-set": {
         var xs = findSet(el.dataset.id);
-        if (xs) openEditor({ setId: xs.id, builtin: xs.builtin, name: xs.builtin ? xs.name + " (my copy)" : xs.name, csv: xs.csv, sheetUrl: xs.sheetUrl });
+        if (xs) openEditor({ setId: xs.id, builtin: xs.builtin, name: xs.builtin ? xs.name + " (my copy)" : xs.name, category: setCategory(xs), csv: xs.csv, sheetUrl: xs.sheetUrl });
         break;
       }
       case "edit-preview": {
         if (!ui.preview) return;
         var pn = app.querySelector("[data-action=import-name]");
         if (pn) ui.importName = pn.value;
-        openEditor({ fromPreview: true, name: ui.importName, csv: ui.preview.raw, sheetUrl: ui.preview.sheetUrl });
+        openEditor({ fromPreview: true, name: ui.importName, category: ui.importCat, csv: ui.preview.raw, sheetUrl: ui.preview.sheetUrl });
         break;
       }
       case "edit-add": {
@@ -1754,6 +1787,7 @@
     if (el.dataset.mk && ui.maker) {
       var m = ui.maker, mk = el.dataset.mk, c = +el.dataset.c, r = +el.dataset.r;
       if (mk === "name") m.name = el.value;
+      else if (mk === "category") m.category = el.value;
       else if (mk === "cat") m.catNames[c] = el.value;
       else if (mk === "val") m.values[r] = el.value;
       else if (mk === "q") m.cells[c][r].q = el.value;
@@ -1767,6 +1801,7 @@
     }
     if (el.dataset.eq && ui.modal && ui.modal.type === "edit-q") { ui.modal[el.dataset.eq] = el.value; return; }
     if (a === "edit-name" && ui.editor) { ui.editor.name = el.value; ui.editor.dirty = true; return; }
+    if (a === "edit-cat" && ui.editor) { ui.editor.category = el.value; ui.editor.dirty = true; return; }
     if (a === "edit-find" && ui.editor) { ui.editor.find = el.value; applyFind(); return; }
     if (a === "team-name") { prefs.teamNames[+el.dataset.team] = el.value; savePrefs(); }
     else if (a === "import-text") {
@@ -1782,12 +1817,24 @@
       }, 400);
     } else if (a === "import-sheet") ui.importSheet = el.value;
     else if (a === "import-name") ui.importName = el.value;
+    else if (a === "import-cat") ui.importCat = el.value;
     else if (a === "wager") {
       var i = +el.dataset.team;
       game.final.wagers[i] = el.value === "" ? null : Math.abs(Math.round(+el.value || 0));
       saveGame();
     }
   });
+
+  // Remember which library categories are folded shut. toggle doesn't bubble, so listen while capturing.
+  app.addEventListener("toggle", function (e) {
+    var d = e.target;
+    if (!d.classList || !d.classList.contains("set-group")) return;
+    var key = d.dataset.cat;
+    var at = prefs.closedCats.indexOf(key);
+    if (d.open && at >= 0) prefs.closedCats.splice(at, 1);
+    else if (!d.open && at < 0) prefs.closedCats.push(key);
+    savePrefs();
+  }, true);
 
   app.addEventListener("change", function (e) {
     var el = e.target;

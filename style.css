@@ -159,6 +159,31 @@ textarea.import-box {
 .set-item .name { font-weight: bold; flex: 1; min-width: 160px; }
 .set-item button { padding: 0.4em 0.8em; font-size: 0.9rem; }
 
+/* Library categories: one fold-away group per category */
+.set-group { border-radius: 10px; }
+.set-group > summary {
+  cursor: pointer;
+  list-style: none;
+  padding: 6px 4px;
+  font-size: 1.15rem;
+  user-select: none;
+}
+.set-group > summary::-webkit-details-marker { display: none; }
+.set-group > summary::before {
+  content: "\25B8";
+  display: inline-block;
+  width: 1.1em;
+  color: var(--gold);
+  transition: transform 0.15s;
+}
+.set-group[open] > summary::before { transform: rotate(90deg); }
+.set-group > summary .cat-name { font-weight: bold; }
+.set-group .cat-sel { color: var(--gold); }
+.set-group-list { display: flex; flex-direction: column; gap: 8px; padding: 2px 0 10px 1.1em; }
+.cat-field input { min-width: 12em; }
+.save-row { align-items: flex-end; }
+.save-row .field { margin-bottom: 0; }
+
 /* ---------- Top bar ---------- */
 .topbar {
   display: flex;
