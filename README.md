@@ -37,14 +37,21 @@ No spreadsheet? Click **Make a board** on the setup screen. Pick how many catego
 
 To change a set after loading it, click **Edit** next to it on the setup screen (or **Edit questions** under the preview before saving). Click **Download CSV** to get the fixed file back.
 
-Built-in sets live in `sets/*.csv`. After adding or editing one, run `python3 tools/build_sets.py` to rebuild `sets/builtin.js`.
+## Library categories
+
+The setup screen groups question sets by category (Science, Other, ...). Click a category name to fold it away; the game remembers which ones are folded.
+
+- **Built-in sets:** the folder is the category. `sets/science/*.csv` shows under Science and `sets/other/*.csv` under Other. To add a category, make a new folder such as `sets/math/` or `sets/social-studies/` (shown as "Social Studies") and put CSV files in it. A CSV directly in `sets/` goes under Other, and Other is always listed last. File names must be unique across folders.
+- **Your own sets:** pick or type a Category when you save a set, make a board or edit a set. Typing a new name starts a new category. To move a set, click Edit and change its Category. Sets saved before categories existed are under Other.
+
+Built-in sets live in `sets/<category>/*.csv`. After adding or editing one, run `python3 tools/build_sets.py` to rebuild `sets/builtin.js`.
 
 ## Files
 
 - `index.html` loads `style.css`, `sets/builtin.js`, `parser.js` and `app.js`, each with the same `?v=` number. Raise that number on every change so browsers load the new files.
 - `parser.js`: reading and writing question sets (CSV parsing, building the board, picture links, CSV downloads). No page code, so the tests can load it.
 - `app.js`: the game itself.
-- `sets/builtin.js` is made by `tools/build_sets.py` from `sets/*.csv`. Don't edit it by hand.
+- `sets/builtin.js` is made by `tools/build_sets.py` from `sets/<category>/*.csv`. Don't edit it by hand.
 
 ## Tests
 

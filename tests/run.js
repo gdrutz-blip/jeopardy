@@ -98,6 +98,21 @@ test("turns a Publish to web link into a CSV link", function () {
     "https://docs.google.com/spreadsheets/d/e/2PACX-x/pub?output=csv&gid=7");
 });
 
+console.log("Library categories");
+test("groups sets by category, A to Z with Other last", function () {
+  var g = P.groupSets([{ name: "a", category: "Science" }, { name: "b" }, { name: "c", category: "Math" }, { name: "d", category: "science" }, { name: "e", category: "Other" }]);
+  eq(g.map(function (x) { return x.category; }), ["Math", "Science", "Other"]);
+  eq(g[1].sets.map(function (s) { return s.name; }), ["a", "d"]);
+  eq(g[2].sets.map(function (s) { return s.name; }), ["b", "e"]);
+});
+test("a typed category joins an existing one whatever its capitals", function () {
+  eq(P.cleanCategory("  science  ", ["Science", "Math"]), "Science");
+  eq(P.cleanCategory("OTHER", ["Science"]), "Other");
+  eq(P.cleanCategory("Social   Studies", ["Science"]), "Social Studies");
+  eq(P.cleanCategory("", ["Science"]), "Other");
+  eq(P.cleanCategory("math", ["Science"]), "Math");
+});
+
 console.log("Site files");
 test("index.html loads every file with the same ?v= number", function () {
   var html = fs.readFileSync(path.join(ROOT, "index.html"), "utf8");
@@ -111,9 +126,20 @@ test("sets/builtin.js matches the CSV files (run python3 tools/build_sets.py aft
   var sandbox = { window: {} };
   vm.runInNewContext(fs.readFileSync(path.join(ROOT, "sets", "builtin.js"), "utf8"), sandbox);
   var built = JSON.parse(JSON.stringify(sandbox.window.BUILTIN_SETS)); // plain arrays, so assert can compare them
-  var csvs = fs.readdirSync(path.join(ROOT, "sets")).filter(function (f) { return /\.csv$/.test(f); }).sort();
-  eq(built.map(function (s) { return s.id + ".csv"; }), csvs);
-  built.forEach(function (s) { eq(s.csv, fs.readFileSync(path.join(ROOT, "sets", s.id + ".csv"), "utf8"), s.id); });
+  var csvs = [];
+  (function walk(dir, rel) {
+    fs.readdirSync(dir).forEach(function (f) {
+      var full = path.join(dir, f);
+      if (fs.statSync(full).isDirectory()) walk(full, rel + f + "/");
+      else if (/\.csv$/.test(f)) csvs.push(rel + f);
+    });
+  })(path.join(ROOT, "sets"), "");
+  eq(built.map(function (s) { return s.file; }).sort(), csvs.sort());
+  built.forEach(function (s) {
+    eq(s.csv, fs.readFileSync(path.join(ROOT, "sets", s.file), "utf8"), s.id);
+    eq(path.basename(s.file, ".csv"), s.id, s.file);
+    assert.ok(s.category, s.id + " has a category");
+  });
 });
 test("every built-in set makes a board with no errors", function () {
   var sandbox = { window: {} };

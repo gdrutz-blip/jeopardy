@@ -212,6 +212,41 @@
     return "https://docs.google.com/spreadsheets/d/" + m[1] + "/gviz/tq?tqx=out:csv" + (gid ? "&gid=" + gid : "");
   }
 
+
+  // ---------- Library categories ----------
+  // Every set belongs to one category ("Science", "Other", ...). Sets with no
+  // category go under Other. Other is always listed last, the rest A to Z.
+  var OTHER = "Other";
+  // Tidies a typed category and matches an existing one whatever its capitals,
+  // so "science " joins "Science" instead of starting a new group.
+  function cleanCategory(name, existing) {
+    var c = String(name || "").replace(/\s+/g, " ").trim().slice(0, 40);
+    if (!c) return OTHER;
+    var hit = (existing || []).concat([OTHER]).filter(function (e) { return e.toLowerCase() === c.toLowerCase(); })[0];
+    return hit || c.charAt(0).toUpperCase() + c.slice(1);
+  }
+  function setCategory(set) { return cleanCategory(set && set.category); }
+  function compareCategories(a, b) {
+    if (a === b) return 0;
+    if (a === OTHER) return 1;
+    if (b === OTHER) return -1;
+    return a.toLowerCase() < b.toLowerCase() ? -1 : 1;
+  }
+  // [{category, sets}] in display order. Sets keep their order within a category.
+  function groupSets(sets) {
+    var groups = {};
+    var names = [];
+    sets.forEach(function (s) {
+      var c = setCategory(s);
+      var key = c.toLowerCase();
+      if (!groups[key]) { groups[key] = { category: c, sets: [] }; names.push(key); }
+      groups[key].sets.push(s);
+    });
+    return names.map(function (k) { return groups[k]; })
+      .sort(function (a, b) { return compareCategories(a.category, b.category); });
+  }
+  function categoryNames(sets) { return groupSets(sets).map(function (g) { return g.category; }); }
+
   var api = {
     MAX_CATEGORIES: MAX_CATEGORIES,
     MAX_ROWS: MAX_ROWS,
@@ -228,6 +263,11 @@
     buildFromRows: buildFromRows,
     findQuestionRow: findQuestionRow,
     sheetCsvUrl: sheetCsvUrl,
+    OTHER: OTHER,
+    cleanCategory: cleanCategory,
+    setCategory: setCategory,
+    groupSets: groupSets,
+    categoryNames: categoryNames,
   };
   root.CRG_PARSER = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
