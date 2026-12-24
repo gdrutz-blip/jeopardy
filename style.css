@@ -344,6 +344,7 @@ textarea.import-box {
 .team-row button[data-mark="W"][aria-pressed="true"] { background: var(--wrong); }
 .team-row button[data-mark="P"][aria-pressed="true"] { background: var(--pass); }
 .team-row input { width: 6.5em; }
+.team-row.tried .tn { opacity: 0.5; }
 .team-row .max { color: var(--muted); font-size: 0.8rem; white-space: nowrap; }
 
 /* ---------- End screen ---------- */

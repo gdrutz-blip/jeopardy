@@ -9,6 +9,7 @@ A free, Jeopardy-style review game for whole-class review on a projector. One bo
 - **Questions to review** at the end: the questions the fewest teams got right.
 - **Random question** button: a quick scramble across the open tiles lands on one.
 - **"3, 2, 1, boards up"** countdown, one second per number. The answer stays hidden until you reveal it, so you can check every board is up.
+- **One team at a time** (Options > Answering): turns boards up off for a game more like the TV show. A team answers out loud; Wrong takes the points away and another team can try, Right reveals the answer and that team picks next. Final is still answered by every team. Boards up stays the default.
 - **Writing timer** (default 30 seconds, real seconds, starting as soon as the question opens) ticks for the last 10 seconds, then runs "3, 2, 1, boards up". **+15 s** (or the + key) gives more writing time, even after time is up.
 - **Answer sheet**: print every question, answer and spare in a set before class (Answer sheet button next to the set).
 - **Everyone right / Everyone wrong** buttons (A key for everyone right) alongside per-team number keys.
