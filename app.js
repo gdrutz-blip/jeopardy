@@ -157,6 +157,7 @@
     endTime: "",
     sound: true,
     comeback: false,
+    boardsUp: true, // every team answers on a whiteboard; off = one team answers at a time
     teamColors: [],
     setId: null,
     closedCats: [], // library categories folded shut on the setup screen
@@ -206,9 +207,13 @@
       history: [],
       phase: "board", // board | question | final | end
       current: null,  // {ci, qi, stage: 'ask'|'answer', marks: []}
-      settings: { timer: prefs.timer, finalTimer: prefs.finalTimer, endTime: prefs.endTime, sound: prefs.sound, comeback: !!prefs.comeback },
+      settings: { timer: prefs.timer, finalTimer: prefs.finalTimer, endTime: prefs.endTime, sound: prefs.sound, comeback: !!prefs.comeback, boardsUp: prefs.boardsUp !== false },
     };
   }
+
+  // Boards up (on unless turned off): every team writes an answer. Off: one team answers at a time,
+  // like the TV show. Games saved before this setting existed play boards up.
+  function boardsMode() { return !game || !game.settings || game.settings.boardsUp !== false; }
 
   function remainingTiles() {
     var n = 0;
@@ -258,7 +263,7 @@
         // Pens down: go straight into "3, 2, 1, boards up". The teacher reveals the answer.
         var asking = (game.phase === "question" && game.current && game.current.stage === "ask") ||
           (game.phase === "final" && game.final.stage === "question");
-        if (asking) boardsUpCountdown(); else timeUpSound();
+        if (asking && (game.phase === "final" || boardsMode())) boardsUpCountdown(); else timeUpSound();
         return;
       }
       paintTimer();
@@ -466,8 +471,11 @@
       "</select></div>" +
       '<div class="field"><label for="opt-end">Class ends at (optional)</label><input type="time" id="opt-end" data-action="opt" data-opt="endTime" value="' + esc(prefs.endTime) + '"></div>' +
       '<div class="field"><label for="opt-sound">Sound</label><select id="opt-sound" data-action="opt" data-opt="sound"><option value="1"' + (prefs.sound ? " selected" : "") + '>On</option><option value="0"' + (prefs.sound ? "" : " selected") + ">Off</option></select></div>" +
+      '<div class="field"><label for="opt-boards">Answering</label><select id="opt-boards" data-action="opt" data-opt="boardsUp"><option value="1"' + (prefs.boardsUp !== false ? " selected" : "") + '>Boards up (every team)</option><option value="0"' + (prefs.boardsUp !== false ? "" : " selected") + ">One team at a time</option></select></div>" +
       '<div class="field"><label for="opt-comeback">Comeback question</label><select id="opt-comeback" data-action="opt" data-opt="comeback"><option value="0"' + (prefs.comeback ? "" : " selected") + '>Off</option><option value="1"' + (prefs.comeback ? " selected" : "") + ">On</option></select></div>" +
-      '</div><p class="muted small">The question timer is writing time: it ticks for the last 10 seconds, then runs "3, 2, 1, boards up". You reveal the answer once every board is up. ' +
+      '</div><p class="muted small">' + (prefs.boardsUp !== false
+        ? 'Boards up: every team writes an answer. The question timer is writing time: it ticks for the last 10 seconds, then runs "3, 2, 1, boards up". You reveal the answer once every board is up. '
+        : "One team at a time: like the TV show. A team answers out loud and you mark it Right or Wrong. A wrong answer loses the points and another team can try. A right answer reveals the answer, and that team picks next. The timer just beeps when time is up. Final is still answered by every team. ") +
       "With an end time, the board shows minutes left and reminds you to go to Final " + WARN_MINUTES + " minutes before the bell. " +
       "Comeback question: once, about halfway through, the last-place team scores double if it gets the question right.</p></section>";
 
@@ -507,7 +515,7 @@
       '<label class="ghost file-btn">Load a backup <input type="file" accept=".json,application/json" data-action="backup-load"></label>' +
       '<span class="muted small">' + mine + " question set" + (mine === 1 ? "" : "s") + " of your own on this computer.</span></div></section>";
 
-    h += '<p class="muted small" style="margin-top:24px">Keys during a game: <strong>Space</strong> moves the game on (random question, reveal answer, then done once teams are marked) · <strong>1–9, 0</strong> mark a team (Right, Wrong, Pass) · <strong>A</strong> everyone right · <strong>Enter</strong> done · <strong>R</strong> random question · <strong>B</strong> boards up countdown · <strong>T</strong> timer · <strong>+</strong> add 15 seconds · <strong>Esc</strong> back to board · <strong>F</strong> full screen.</p>';
+    h += '<p class="muted small" style="margin-top:24px">Keys during a game: <strong>Space</strong> moves the game on (random question, reveal answer, then done once teams are marked) · <strong>1–9, 0</strong> mark a team (Right, Wrong, Pass) · <strong>A</strong> everyone right · <strong>Enter</strong> done · <strong>R</strong> random question · <strong>B</strong> boards up countdown (boards up only) · <strong>T</strong> timer · <strong>+</strong> add 15 seconds · <strong>Esc</strong> back to board · <strong>F</strong> full screen.</p>';
     h += "</div>";
     return h;
   }
@@ -943,7 +951,7 @@
     h += '<div class="qhead"><span class="qcat">' + esc(cat.name) + '</span><span class="qval">' + fmt(q.value) + "</span>" +
       '<span class="spacer"></span>' +
       (cur.stage === "ask" ? '<span id="timer-slot" class="row">' + timerHtml() + "</span>" +
-      '<button class="ghost" data-action="boards-up" title="3, 2, 1 countdown (B)">3, 2, 1, boards up</button>' : "") +
+      (boardsMode() ? '<button class="ghost" data-action="boards-up" title="3, 2, 1 countdown (B)">3, 2, 1, boards up</button>' : "") : "") +
       '<button class="ghost" data-action="edit-q" title="Fix a typo in this question">Edit</button>' +
       '<button class="ghost" data-action="back-board">Back to board</button></div>';
     if (cur.comeback) {
@@ -958,14 +966,27 @@
       if (cur.stage === "answer") h += '<div class="answer"><span class="label">Answer</span>' + esc(q.a) + "</div>";
     }
     h += "</div>";
-    if (cur.stage === "ask") {
+    if (cur.stage === "ask" && !boardsMode()) {
+      // One team at a time: mark whoever answers. Right reveals the answer; Wrong lets another team try.
+      h += '<div class="scoring"><div class="row"><h3>Who answered?</h3><span class="spacer"></span>' +
+        '<button class="primary" data-action="show-answer" data-autofocus style="font-size:1.3rem">Nobody got it: reveal answer <span class="kbd">Space</span></button></div>' +
+        '<p class="muted small" style="margin:4px 0 8px">Right reveals the answer and that team picks next. Wrong takes the points away, and another team can try. Number keys work too.</p><div class="team-rows">';
+      game.teams.forEach(function (t, i) {
+        var m = cur.marks[i] || "P";
+        var dbl = cur.comeback && cur.comeback.indexOf(i) >= 0 ? ' <span class="x2">x2</span>' : "";
+        h += '<div class="team-row' + (m === "W" ? " tried" : "") + '"><span class="key">' + (i < 10 ? (i + 1) % 10 : "") + "</span>" + dot(i) + '<span class="tn">' + esc(t.name) + dbl + "</span>" +
+          '<button data-action="mark-ask" data-team="' + i + '" data-mark="R">Right</button>' +
+          '<button data-action="mark-ask" data-team="' + i + '" data-mark="W" aria-pressed="' + (m === "W") + '">Wrong</button></div>';
+      });
+      h += "</div></div>";
+    } else if (cur.stage === "ask") {
       h += '<div class="row">' + (ui.boardsReady ? '<span class="ready-note">Boards up! Check that every board is up.</span>' : "") + '<span class="spacer"></span><button class="primary" data-action="show-answer" data-autofocus style="font-size:1.3rem">Reveal answer <span class="kbd">Space</span></button></div>';
     } else {
-      h += '<div class="scoring"><div class="row"><h3>Mark each team that held up a board</h3><span class="spacer"></span>' +
-        '<button class="ghost" data-action="mark-all" data-mark="R" title="Key A">Everyone right</button>' +
-        '<button class="ghost" data-action="mark-all" data-mark="W">Everyone wrong</button>' +
+      h += '<div class="scoring"><div class="row"><h3>' + (boardsMode() ? "Mark each team that held up a board" : "Check the marks") + '</h3><span class="spacer"></span>' +
+        (boardsMode() ? '<button class="ghost" data-action="mark-all" data-mark="R" title="Key A">Everyone right</button>' +
+        '<button class="ghost" data-action="mark-all" data-mark="W">Everyone wrong</button>' : "") +
         '<button class="ghost" data-action="mark-all" data-mark="P">Clear</button></div>' +
-        '<p class="muted small" style="margin:4px 0 8px">Unmarked teams pass (no change). Number keys cycle a team: Right, Wrong, Pass.</p><div class="team-rows">';
+        '<p class="muted small" style="margin:4px 0 8px">' + (boardsMode() ? "Unmarked teams pass (no change)." : "Teams that didn't answer pass (no change). The team marked Right picks next.") + ' Number keys cycle a team: Right, Wrong, Pass.</p><div class="team-rows">';
       game.teams.forEach(function (t, i) {
         var m = cur.marks[i] || "P";
         var dbl = cur.comeback && cur.comeback.indexOf(i) >= 0 ? ' <span class="x2">x2</span>' : "";
@@ -1191,6 +1212,16 @@
     render();
   }
 
+  // One team at a time, while the question is up. Right reveals the answer; pressing Wrong again takes it back.
+  function markAsk(i, m) {
+    var cur = game.current;
+    if (!cur || cur.stage !== "ask") return;
+    if (m === "W" && cur.marks[i] === "W") m = "P";
+    cur.marks[i] = m;
+    if (m === "R") { showAnswer(); return; }
+    saveGame(); render();
+  }
+
   function scoreDone() {
     var cur = game.current;
     var q = game.categories[cur.ci].questions[cur.qi];
@@ -1203,7 +1234,8 @@
     q.played = true;
     q.results = cur.marks.slice();
     game.history.push({ type: "q", ci: cur.ci, qi: cur.qi, deltas: deltas, picker: game.picker, comeback: !!cur.comeback });
-    game.picker = (game.picker + 1) % game.teams.length;
+    if (boardsMode()) game.picker = (game.picker + 1) % game.teams.length;
+    else if (cur.marks.indexOf("R") >= 0) game.picker = cur.marks.indexOf("R"); // whoever got it right picks; else the picker stays
     game.current = null;
     game.phase = "board";
     ui.deltas = deltas;
@@ -1487,6 +1519,7 @@
     if (p.endTime === "" || /^\d{2}:\d{2}$/.test(str(p.endTime))) clean.endTime = p.endTime;
     if (typeof p.sound === "boolean") clean.sound = p.sound;
     if (typeof p.comeback === "boolean") clean.comeback = p.comeback;
+    if (typeof p.boardsUp === "boolean") clean.boardsUp = p.boardsUp;
     // Colours go into the page's styles, so only the game's own colours are accepted.
     if (Array.isArray(p.teamColors)) clean.teamColors = p.teamColors.map(function (c) { return PALETTE.indexOf(c) >= 0 ? c : null; });
     if (str(p.setId)) clean.setId = p.setId;
@@ -1692,6 +1725,7 @@
       case "random-q": randomQuestion(); break;
       case "show-answer": showAnswer(); break;
       case "mark": game.current.marks[+el.dataset.team] = el.dataset.mark; saveGame(); render(); break;
+      case "mark-ask": markAsk(+el.dataset.team, el.dataset.mark); break;
       case "mark-all": game.current.marks = game.teams.map(function () { return el.dataset.mark; }); saveGame(); render(); break;
       case "team-color": {
         var ti = +el.dataset.team;
@@ -1854,8 +1888,9 @@
       render();
     } else if (a === "opt") {
       var k = el.dataset.opt;
-      prefs[k] = k === "endTime" ? el.value : (k === "sound" || k === "comeback") ? el.value === "1" : +el.value;
+      prefs[k] = k === "endTime" ? el.value : (k === "sound" || k === "comeback" || k === "boardsUp") ? el.value === "1" : +el.value;
       savePrefs();
+      if (k === "boardsUp") render(); // the help text under Options changes
     } else if (a === "backup-load") {
       var bfile = el.files && el.files[0];
       if (!bfile) return;
@@ -1911,8 +1946,14 @@
       if (k === "Escape") { app.querySelector("[data-action=back-board]").click(); return; }
       if (k === "t" || k === "T") { app.querySelector("[data-action=timer-toggle]") && app.querySelector("[data-action=timer-toggle]").click(); return; }
       if (cur.stage === "ask" && (k === "+" || k === "=")) { timerAdd(15); return; }
-      if (k === "b" || k === "B") { boardsUpCountdown(); return; }
+      if ((k === "b" || k === "B") && boardsMode()) { boardsUpCountdown(); return; }
       if (cur.stage === "ask" && (space || k === "Enter")) { e.preventDefault(); showAnswer(); return; }
+      // One team at a time: a number key marks that team Wrong, then Right (Right reveals the answer).
+      if (cur.stage === "ask" && !boardsMode() && /^[0-9]$/.test(k)) {
+        var ai = k === "0" ? 9 : +k - 1;
+        if (ai < game.teams.length) markAsk(ai, cur.marks[ai] === "W" ? "R" : "W");
+        return;
+      }
       if (cur.stage === "answer") {
         if (/^[0-9]$/.test(k)) {
           var i = k === "0" ? 9 : +k - 1;
@@ -1923,7 +1964,7 @@
           }
           return;
         }
-        if (k === "a" || k === "A") { app.querySelector('[data-action=mark-all][data-mark="R"]').click(); return; }
+        if ((k === "a" || k === "A") && boardsMode()) { app.querySelector('[data-action=mark-all][data-mark="R"]').click(); return; }
         if (k === "Enter") { e.preventDefault(); scoreDone(); return; }
         // Space scores too, but only once a team is marked, so a double tap can't skip the marking.
         if (space) {
